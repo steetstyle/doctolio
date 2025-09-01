@@ -25,96 +25,110 @@ Bu post attention mekanizması için giriş yazısı değildir, daha çok temel 
 
 ```
 #include <iostream>
+#include <vector>
+#include <cmath>
+#include <cassert>
+#include <algorithm>
+
 using Vector = std::vector<float>;
 using Matrix = std::vector<Vector>;
 
-// Transpoze
+// ------------------------------------------------------
+// Transpoze fonksiyonu
+// Bir matrisi satır-sütun yer değiştirerek döndürür
+// ------------------------------------------------------
 Matrix transpose(const Matrix &A) {
-	size_t rows = A.size();
-	size_t cols = A[0].size();
+    size_t rows = A.size();
+    size_t cols = A[0].size();
 
-	Matrix result(cols, Vector(rows));
-	for (size_t i = 0; i < rows; ++i) {
-		for (size_t j = 0; j < cols; ++j) {
-			result[j][i] = A[i][j];
-		}
-	}
-
-	return result;
+    Matrix result(cols, Vector(rows));
+    for (size_t i = 0; i < rows; ++i) {
+        for (size_t j = 0; j < cols; ++j) {
+            result[j][i] = A[i][j];
+        }
+    }
+    return result;
 }
 
-// Matris çarpımı
+// ------------------------------------------------------
+// Matris çarpımı (A x B)
+// ------------------------------------------------------
 Matrix matmul(const Matrix &A, const Matrix &B) {
-	size_t n = A.size();
-	size_t m = B[0].size();
-	size_t p = A[0].size();
-	assert(p == B.size());
+    size_t n = A.size();       // A satır sayısı
+    size_t m = B[0].size();    // B sütun sayısı
+    size_t p = A[0].size();    // Ortak boyut
+    assert(p == B.size());      // A ve B uyumlu olmalı
 
-	Matrix B_T = transpose(B); // B'nin transpoze'sini alıyoruz locality of reference yaklaşımına teşvik için bu bize row-wise access sağlayacak
-	Matrix result(n, Vector(m, 0.0));
-	for (size_t i = 0; i < n; ++i) {
-		for (size_t j = 0; j < m ++j) {
-			float sum = 0.0f;
-			for (size_t k = 0; k < p; ++k) {
-				sum += A[i][k] * B_T[j][k]; // Transpozesini almamız bize iyi spatial loclity sağlıyor. Dongü boyuncada temporal locality'i arttırıyor.
-			}
-			result[i][j] = sum;
-		}
-	}
+    Matrix B_T = transpose(B); // B'yi transpoze ederek daha iyi cache erişimi
+    Matrix result(n, Vector(m, 0.0f));
 
-	return result;
+    for (size_t i = 0; i < n; ++i) {         // A satırları
+        for (size_t j = 0; j < m; ++j) {     // B sütunları
+            float sum = 0.0f;
+            for (size_t k = 0; k < p; ++k) { // Ortak boyut
+                sum += A[i][k] * B_T[j][k];
+            }
+            result[i][j] = sum; // Sonucu matrise yaz
+        }
+    }
+    return result;
 }
 
-
+// ------------------------------------------------------
+// Softmax fonksiyonu
+// Her satırdaki değerleri 0-1 arası normalize eder ve toplamını 1 yapar
+// Numerik stabilite için maksimum değer çıkarılır
+// ------------------------------------------------------
 Matrix softmax(const Matrix &A) {
-	Matrix result = A;
-	for (auto &row : result) {
-		size_t len = row.size();
+    Matrix result = A;
+    for (auto &row : result) {
+        size_t len = row.size();
+        float max_val = *std::max_element(row.begin(), row.end()); // satır maksimumu
 
-		// Maksimum sayıyı bul numerik stabilite için
-		float max_val = *std::max_element(row.begin(), row.end());
+        // exp(x - max_val) ile overflow'u önlüyoruz
+        Vector temp(len);
+        float sum = 0.0f;
+        for (size_t i = 0; i < len; ++i) {
+            temp[i] = std::exp(row[i] - max_val);
+            sum += temp[i];
+        }
 
-		// Eğer x çok büyük bir sayıysa, exp(x) aşırı büyük olur ve taşma
-		// Aynı şekilde çok küçükse exp(x) sıfıra yaklaşır, ama bu da hassasiyet sorunlarına yol açar.
-		// Tüm x_i değerlerinden sabit bir C çıkarırsan, softmax sonucu değişmez
-		// Daha az büyük sayılarla uğraşır daha tutarlı olur overflow yaşamaz
-		// softmax(x_i​)=exp(x_i​)/Σ_j​exp(x_j​)
-		// softmax(x_i​−C)=exp(x_i​−C)/Σ_j​exp(x_j​−C)
-		// exp(x_i​−C)=exp(x_i​)/exp(C)
-
-		// exp(x - max) değerini hesapla
-		Vector temp(len);
-		for sum = 0.0f;
-		for (size_t i = 0; i < len; ++i) {
-			temp[i] = std::exp(row[i] - max_val);
-			sum += temp[i];
-		}
-
-		// Normalize et
-		for (size_t i = 0; i < len; ++i) {
-			row[i] = temp[i] / sum;
-		}
-	}
-
-	return result;
+        // Normalize et (toplam = 1)
+        for (size_t i = 0; i < len; ++i) {
+            row[i] = temp[i] / sum;
+        }
+    }
+    return result;
 }
 
-Matrix scaled_dot_product_attention(const Matrix &Q, const Matrix &K, Matrix &V) {
-	size_t d_k = K[0].size();
-	Matrix K_T = transpose(K);
-	Matrix scores = matmul(Q, K_T);
+// ------------------------------------------------------
+// Scaled Dot-Product Attention
+// Q = query, K = key, V = value
+// Attention = softmax(QK^T / sqrt(d_k)) V
+// ------------------------------------------------------
+Matrix scaled_dot_product_attention(const Matrix &Q, const Matrix &K, const Matrix &V) {
+    size_t d_k = K[0].size();           // Key boyutu
+    Matrix K_T = transpose(K);          // K transpoze
+    Matrix scores = matmul(Q, K_T);     // Q * K^T = attention skorları
 
-	for (auto &row : scores) {
-		for (float &val : row) {
-			val /= std::sqrt(d_k);
-		}
-	}
+    // Skorları ölçeklendir (sqrt(d_k) ile)
+    for (auto &row : scores) {
+        for (float &val : row) {
+            val /= std::sqrt(d_k);
+        }
+    }
 
-	Matrix attn = softmax(scores);
-	Matrix output = matmul(attn, V);
-	return output;
+    // Softmax ile olasılıklara çevir
+    Matrix attn = softmax(scores);
+
+    // Olasılıkları V matrisi ile çarp (weighted sum)
+    Matrix output = matmul(attn, V);
+    return output;
 }
 
+// ------------------------------------------------------
+// Matrisi ekrana yazdırmak için yardımcı fonksiyon
+// ------------------------------------------------------
 void print_matrix(const Matrix &M, const std::string &name) {
     std::cout << name << ":\n";
     for (const auto &row : M) {
@@ -125,13 +139,19 @@ void print_matrix(const Matrix &M, const std::string &name) {
     std::cout << "\n";
 }
 
+// ------------------------------------------------------
+// MAIN: örnek kullanım
+// ------------------------------------------------------
 int main() {
-    Matrix Q = {{1, 0}, {0, 1}};
-    Matrix K = {{1, 0}, {0, 1}};
-    Matrix V = {{1, 2}, {3, 4}};
+    // Örnek küçük matriksler
+    Matrix Q = {{1, 0}, {0, 1}}; // query
+    Matrix K = {{1, 0}, {0, 1}}; // key
+    Matrix V = {{1, 2}, {3, 4}}; // value
 
+    // Attention hesapla
     Matrix output = scaled_dot_product_attention(Q, K, V);
 
+    // Sonucu yazdır
     print_matrix(output, "Attention Output");
     return 0;
 }
@@ -312,57 +332,121 @@ Attention Skorları:     Maskeleme:              Maskelenmiş skorlar:
 Maskelemeyi kod üzerinde implemente etmek aslında oldukça basit:
 
 ```
-#include <stdio>
+#include <iostream>
 #include <vector>
 #include <cmath>
 #include <limits>
+#include <algorithm>
+#include <cassert>
 
-// Önceki örnekten yaptığımız Matrix tanımını, transpose ve matmul fonksiyonlarını temin edebilirsiniz
+using Vector = std::vector<float>;
+using Matrix = std::vector<Vector>;
 
+// ------------------------------
+// Transpose ve matmul fonksiyonları
+// ------------------------------
+Matrix transpose(const Matrix &A) {
+    size_t rows = A.size();
+    size_t cols = A[0].size();
+    Matrix result(cols, Vector(rows));
+    for (size_t i = 0; i < rows; ++i)
+        for (size_t j = 0; j < cols; ++j)
+            result[j][i] = A[i][j];
+    return result;
+}
+
+Matrix matmul(const Matrix &A, const Matrix &B) {
+    size_t n = A.size();
+    size_t m = B[0].size();
+    size_t p = A[0].size();
+    assert(p == B.size());
+    Matrix B_T = transpose(B);
+    Matrix result(n, Vector(m, 0.0f));
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < m; ++j)
+            for (size_t k = 0; k < p; ++k)
+                result[i][j] += A[i][k] * B_T[j][k];
+    return result;
+}
+
+// ------------------------------
+// Softmax (satır bazlı)
+// ------------------------------
+Matrix softmax(const Matrix &A) {
+    Matrix result = A;
+    for (auto &row : result) {
+        float max_val = *std::max_element(row.begin(), row.end()); // numerik stabilite
+        Vector temp(row.size());
+        float sum = 0.0f;
+        for (size_t i = 0; i < row.size(); ++i) {
+            temp[i] = std::exp(row[i] - max_val); // overflow önleme
+            sum += temp[i];
+        }
+        for (size_t i = 0; i < row.size(); ++i)
+            row[i] = temp[i] / sum;
+    }
+    return result;
+}
+
+// ------------------------------
+// Üst üçgen maskesi uygular (causal mask)
+// i < j olan yerlere -inf koyar
+// ------------------------------
 void apply_mask(Matrix& mat) {
-	size_t n = mat.size();
-	for (size_t i = 0; i < n; ++i) {
-		for (size_t j = i + 1; j< n; ++j) {
-			mat[i][j] = -std::numeric_limits<float>::infinity();
-		}
-	}
+    size_t n = mat.size();
+    for (size_t i = 0; i < n; ++i) {
+        for (size_t j = i + 1; j < n; ++j) {
+            mat[i][j] = -std::numeric_limits<float>::infinity();
+        }
+    }
 }
 
+// ------------------------------
+// Masked Attention (causal)
+// Attention = softmax((QK^T / sqrt(d_k)) + mask) V
+// ------------------------------
 Matrix masked_attention(const Matrix& query, const Matrix& key, const Matrix& value) {
-	size_t d_k = query[0].size();
+    size_t d_k = query[0].size();
 
-	Matrix key_T = transpose(key);
-	Matrix scores = matmul(query, key_T);
+    // QK^T hesapla
+    Matrix key_T = transpose(key);
+    Matrix scores = matmul(query, key_T);
 
-	// sqrt(d_k) ile normalize et
-	float scale = std::sqrt(static_cast<float>(d_k));
-	for (auto& row : scores) {
-		for (float& val : row) {
-			val /= scale;
-		}
-	}
+    // Skorları ölçeklendir (sqrt(d_k) ile)
+    float scale = std::sqrt(static_cast<float>(d_k));
+    for (auto &row : scores)
+        for (float &val : row)
+            val /= scale;
 
-	apply_mask(scores);
-	Matrix attention_weigths = softmax(scores);
-	Matrix output = matmul(attention_weigths, value);
-	return output;
+    // Üst üçgen maskesi uygula (causal attention)
+    apply_mask(scores);
+
+    // Softmax uygula
+    Matrix attention_weights = softmax(scores);
+
+    // Weighted sum ile output'u hesapla
+    Matrix output = matmul(attention_weights, value);
+    return output;
 }
 
+// ------------------------------
+// Örnek kullanım
+// ------------------------------
 int main() {
-	Matrix query = {{1.0, 0.0}, {0.0, 1.0}};
-	Matrix key = {{1.0, 0.0}, {0.0, 1.0}};
-	Matrix value = {{10.0, 0.0}, {0.0, 10.0}};
+    Matrix query = {{1.0, 0.0}, {0.0, 1.0}};
+    Matrix key = {{1.0, 0.0}, {0.0, 1.0}};
+    Matrix value = {{10.0, 0.0}, {0.0, 10.0}};
 
-	Matrix out = masked_attention(query, key, value);
+    Matrix out = masked_attention(query, key, value);
 
-	for (const auto& row : out) {
-		for (float val : row) {
-			std::cout << val << " ";
-		}
-		std::cout << "\n";
-	}
+    std::cout << "Masked Attention Output:\n";
+    for (const auto& row : out) {
+        for (float val : row)
+            std::cout << val << " ";
+        std::cout << "\n";
+    }
 
-	return 0;
+    return 0;
 }
 ```
 
@@ -396,62 +480,78 @@ bu değerin üzerinde ```self attention```mekanizmasını uyguluyoruz normalde y
 #include <iostream>
 #include <vector>
 #include <random>
+#include <stdexcept>
 
-// Önceki örneklerde yaptığımız Matrix tanımını temin edebilirsiniz
+using Vector = std::vector<float>;
+using Matrix = std::vector<Vector>;
 
+// ------------------------------
+// Positional Embedding sınıfı
+// ------------------------------
 class PositionEmbedding {
-	private:
-		int max_len;
-		int d_model;
-		Matrix embedding_matrix;
-	public:
-		PositionEmbedding(int max_len_, d_model_) : max_len(max_len_), d_model(d_model_) {
-			// Rastgele sayı üreteci
-			std::random_device rd;
-			std::mt19937 gen(rd());
-			std::uniform_real_distribution<float> dis(-0.1f, 0.1f);
+private:
+    int max_len;            // Maksimum sequence uzunluğu
+    int d_model;            // Feature boyutu (embedding boyutu)
+    Matrix embedding_matrix; // [max_len x d_model] boyutunda embedding matrisi
 
-			// Embedding matrisini oluştur ve rastgele değerlerle doldur
-			embedding_matrix.resize(max_len);
-			for (int i = 0; i < max_len; ++i) {
-				embedding_matrix[i].resize(i);
-				for (int j = 0; j < d_model; ++j) {
-					embedding_matrix[i][j] = dis(gen);
-				}
-			}
-		}
+public:
+    // Constructor: max_len ve embedding boyutunu alır
+    PositionEmbedding(int max_len_, int d_model_) : max_len(max_len_), d_model(d_model_) {
+        // Rastgele sayı üreteci
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_real_distribution<float> dis(-0.1f, 0.1f);
 
-	public:
-		void add_position_embedding(std::vector<Matrix>& input) {
-			int batch_size = input.size();
-			int sequence_length = input[0].size();
+        // Embedding matrisini oluştur ve rastgele değerlerle doldur
+        embedding_matrix.resize(max_len);
+        for (int i = 0; i < max_len; ++i) {
+            embedding_matrix[i].resize(d_model);
+            for (int j = 0; j < d_model; ++j) {
+                embedding_matrix[i][j] = dis(gen);
+            }
+        }
+    }
 
-			if (sequence_length > max_len)
-    			throw std::out_of_range("Sequence length is longer than max_len!");
+    // Girdi matrisine pozisyon embedding ekle
+    void add_position_embedding(std::vector<Matrix>& input) {
+        int batch_size = input.size();
+        int sequence_length = input[0].size();
 
-			for (int b = 0; b < batch_size; ++b) {
-				for (int pos = 0; pos < seq_len; ++pos) {
-					for (int dim = 0; dim < d_model; ++dim) {
-						input[b][pos][dim] += embedding_matrix[pos][dim];
-					}
-				}
-			}
-		}
-}
+        if (sequence_length > max_len)
+            throw std::out_of_range("Sequence length is longer than max_len!");
 
+        // Batch ve sequence üzerinde dolaş
+        for (int b = 0; b < batch_size; ++b) {
+            for (int pos = 0; pos < sequence_length; ++pos) {
+                for (int dim = 0; dim < d_model; ++dim) {
+                    input[b][pos][dim] += embedding_matrix[pos][dim];
+                }
+            }
+        }
+    }
+};
+
+// ------------------------------
+// Örnek kullanım
+// ------------------------------
 int main() {
-	int batch_size = 2;
-	int sequence_length = 4;
-	int d_model = 8;
+    int batch_size = 2;
+    int sequence_length = 4;
+    int d_model = 8;
 
-	std::vector<Matrix> input(batch_size, Matrix(sequence_length, std::vector(d_model, 0.0.f)));
+    // Batch için [batch_size x sequence_length x d_model] boyutunda sıfır matris oluştur
+    std::vector<Matrix> input(batch_size, Matrix(sequence_length, Vector(d_model, 0.0f)));
 
-	PositionalEmbedding pos_emb(5000, d_model);
-	pos_emb.add_position_embedding(input);
+    // Positional embedding objesi oluştur
+    PositionEmbedding pos_emb(5000, d_model);
 
+    // Embedding ekle
+    pos_emb.add_position_embedding(input);
+
+    // Sonucu yazdır
     for (int b = 0; b < batch_size; ++b) {
         std::cout << "Batch " << b << ":\n";
-        for (int pos = 0; pos < seq_len; ++pos) {
+        for (int pos = 0; pos < sequence_length; ++pos) {
             std::cout << " Position " << pos << ": ";
             for (int dim = 0; dim < d_model; ++dim) {
                 std::cout << input[b][pos][dim] << " ";
@@ -463,7 +563,6 @@ int main() {
 
     return 0;
 }
-
 ```
 
 Bu yöntemin dezavantajlarından biri her uzunluktaki bütün dizileri görmemiz gerektiği diğer türlü ilişkili ```position embedding```ler eğitilmiş olmuyor.Bi yandan avantajları kolayca implemente edilebiliyor ve gayet iyi çalışıyor.
@@ -493,34 +592,44 @@ ve işte implementasyonumuz.
 #include <cmath>
 #include <iomanip>
 
-// Önceki örneklerde yaptığımız Matrix tanımını temin edebilirsiniz
+using Vector = std::vector<float>;
+using Matrix = std::vector<Vector>;
 
+// --------------------------------------------
+// Sinüs ve Cos tabanlı Positional Encoding
+// --------------------------------------------
 Matrix positional_encoding(int sequence_length, int d_model, float n = 10000) {
-	Matrix pos_enc(sequence_length, Vector(d_model, 0.0f));
+    // [sequence_length x d_model] boyutunda sıfır matrisi
+    Matrix pos_enc(sequence_length, Vector(d_model, 0.0f));
 
-	for (int pos = 0; pos < sequence_length; ++pos) {
-		for (int i = 0; i < d_model; ++i) {
-			float exponent = (2.0f * std::floor(i / 2.0f)) / static_cast<float>(d_model);
-			float div_term = std::pow(n, -exponent);
+    for (int pos = 0; pos < sequence_length; ++pos) {
+        for (int i = 0; i < d_model; ++i) {
+            // Pozisyon ve boyut için çarpan (div_term)
+            float exponent = (2.0f * std::floor(i / 2.0f)) / static_cast<float>(d_model);
+            float div_term = std::pow(n, -exponent);
 
-			if (i % 2 == 0) {
-				pos_enc [pos][i] = std::sin(pos * div_term);
-				continue;
-			}
+            // Çift indekslerde sin, tek indekslerde cos
+            if (i % 2 == 0) {
+                pos_enc[pos][i] = std::sin(pos * div_term);
+            } else {
+                pos_enc[pos][i] = std::cos(pos * div_term);
+            }
+        }
+    }
 
-			pos_enc[pos][i] = std::cos(pos * div_term);
-		}
-	}
-
-	return pos_enc;
+    return pos_enc;
 }
 
+// --------------------------------------------
+// Örnek kullanım
+// --------------------------------------------
 int main() {
-    int seq_len = 5;
-    int d_model = 8;
+    int seq_len = 5;   // Sequence uzunluğu
+    int d_model = 8;   // Feature boyutu
 
     auto encoding = positional_encoding(seq_len, d_model);
 
+    // Sayıları daha okunaklı göstermek için precision ayarı
     std::cout << std::fixed << std::setprecision(4);
     for (int pos = 0; pos < seq_len; ++pos) {
         std::cout << "Position " << pos << ": ";
@@ -544,71 +653,114 @@ $k_{1:n}$ dizideki ```key```, $q_i$ ise  i. sıradaki ```token```ın ```query```
 #include <iostream>
 #include <vector>
 #include <cmath>
-#include <algoritm>
+#include <algorithm>
 #include <iomanip>
 
-// Önceki örneklerde yaptığımız Matrix tanımını, matmul, transpose fonksiyonlarını temin edebilirsiniz
+using Vector = std::vector<float>;
+using Matrix = std::vector<Vector>;
 
-float dot_product(const Vector& a, const Vector& b) {
-	float sum = 0.0f;
-	for (size_t i = 0; i < a.size(); ++i) {
-		sum += a[i] * b[i];
-	}
-
-	return sum;
+// --------------------------------------------
+// Matris çarpımı ve transpozeyi önceki örneklerden kullanabilirsiniz
+// --------------------------------------------
+Matrix transpose(const Matrix& A) {
+    size_t rows = A.size();
+    size_t cols = A[0].size();
+    Matrix result(cols, Vector(rows));
+    for (size_t i = 0; i < rows; ++i)
+        for (size_t j = 0; j < cols; ++j)
+            result[j][i] = A[i][j];
+    return result;
 }
 
-// Pozisyon farkına dayalı bias matrisi oluşturalım
-Matix build_alibi_bias(int sequence_length, float slope) {
-	Matrix bias(sequence_length, Vector(sequence_length, 0.0f));
-
-	for (int i = 0; i < sequence_length; ++i) {
-		for (int j = 0; j < sequence_length; ++j) {
-			int distance = j - i;
-			// Causal: sadece ileri yönlü bias
-			bias[i][j] = distance > 0 ? -slope * distance : 0.0f;
-		}
-	}
-
-	return bias;
+Matrix matmul(const Matrix& A, const Matrix& B) {
+    size_t n = A.size();
+    size_t m = B[0].size();
+    size_t p = A[0].size();
+    Matrix B_T = transpose(B);
+    Matrix result(n, Vector(m, 0.0f));
+    for (size_t i = 0; i < n; ++i)
+        for (size_t j = 0; j < m; ++j)
+            for (size_t k = 0; k < p; ++k)
+                result[i][j] += A[i][k] * B_T[j][k];
+    return result;
 }
 
+// Softmax fonksiyonu
+Matrix softmax(const Matrix& A) {
+    Matrix result = A;
+    for (auto& row : result) {
+        float max_val = *std::max_element(row.begin(), row.end());
+        float sum = 0.0f;
+        for (auto& val : row) {
+            val = std::exp(val - max_val);
+            sum += val;
+        }
+        for (auto& val : row)
+            val /= sum;
+    }
+    return result;
+}
+
+// --------------------------------------------
+// ALiBi bias matrisi oluşturma
+// --------------------------------------------
+Matrix build_alibi_bias(int sequence_length, float slope) {
+    Matrix bias(sequence_length, Vector(sequence_length, 0.0f));
+    for (int i = 0; i < sequence_length; ++i) {
+        for (int j = 0; j < sequence_length; ++j) {
+            int distance = j - i;
+            // Sadece ileri yönlü (causal) bias ekliyoruz
+            bias[i][j] = distance > 0 ? -slope * distance : 0.0f;
+        }
+    }
+    return bias;
+}
+
+// --------------------------------------------
+// ALiBi attention hesaplama
+// --------------------------------------------
 Matrix alibi_attention(const Matrix& Q, const Matrix& K, const Matrix& V, float slope) {
-	int d_k = Q[0].size();
-	Matrix scores = matmul(Q, transpose(K));
-	float scale = std::sqrt(static_cast<float>(d_k));
-	for (auto& row : scores) {
-		for (auto& val : row) {
-			val /= scale;
-		}
-	}
+    int d_k = Q[0].size();
+    // Dot-product attention skorlarını hesapla
+    Matrix scores = matmul(Q, transpose(K));
+    float scale = std::sqrt(static_cast<float>(d_k));
+    for (auto& row : scores)
+        for (auto& val : row)
+            val /= scale;
 
-	Matrix bias = build_alibi_bias(Q.size(), slope);
-	for (size_t i = 0; i < scores.size(); ++i) {
-		for (size_t j = 0; j < scores[i].size(), ++j) {
-			scores[i][j] += bias[i][j];
-		}
-	}
+    // ALiBi bias ekle
+    Matrix bias = build_alibi_bias(Q.size(), slope);
+    for (size_t i = 0; i < scores.size(); ++i)
+        for (size_t j = 0; j < scores[i].size(); ++j)  // hata burada düzeltildi
+            scores[i][j] += bias[i][j];
 
-	Matrix attention_weigths = softmax(scores);
-	return matmul(attention_weigths, V);
+    // Softmax uygula ve output'u hesapla
+    Matrix attention_weights = softmax(scores);
+    return matmul(attention_weights, V);
 }
 
-void print_matrix(const Matrix &M, const std::string &name) {
+// --------------------------------------------
+// Matris yazdırma fonksiyonu
+// --------------------------------------------
+void print_matrix(const Matrix& M, const std::string& name) {
     std::cout << name << ":\n";
-    for (const auto &row : M) {
-        for (float val : row) std::cout << val << "\t";
+    for (const auto& row : M) {
+        for (float val : row)
+            std::cout << val << "\t";
         std::cout << "\n";
     }
     std::cout << "\n";
 }
 
+// --------------------------------------------
+// Örnek kullanım
+// --------------------------------------------
 int main() {
     Matrix Q = {{1.0, 0.0}, {0.0, 1.0}, {1.0, 1.0}};
     Matrix K = {{1.0, 0.0}, {0.0, 1.0}, {1.0, 1.0}};
     Matrix V = {{10.0, 0.0}, {0.0, 10.0}, {5.0, 5.0}};
 
-    float slope = 0.5;  // daha yüksek değer daha agresif uzaklık biası
+    float slope = 0.5;  // Daha büyük değer, uzak pozisyonlara daha güçlü negatif bias
 
     Matrix output = alibi_attention(Q, K, V, slope);
 
@@ -630,80 +782,122 @@ LLaMa modelinde kullanılan modern MLP implemetasyonu bundan çokta komplike de�
 #include <cmath>
 #include <random>
 
-// Önceki örneklerde yaptığımız Matrix tanımını, matmul fonksiyonlarını temin edebilirsiniz
+using Vector = std::vector<float>;
+using Matrix = std::vector<Vector>;
 
+// --------------------------------------------
+// Aktivasyon fonksiyonları
+// --------------------------------------------
 float sigmoid(float x) {
-	return 1.0f / (1.0f + std::exp(-x));
+    return 1.0f / (1.0f + std::exp(-x));
 }
 
+// SiLU / Swish: x * sigmoid(x)
 float silu(float x) {
-	return x * sigmoid(x);
+    return x * sigmoid(x);
 }
 
-Vector elementwise_mul(const Vector& ai const Vector& b) {
-	Vector out(a.size());
-	for (size_t i = 0; i < a.size(); ++i) {
-		out[i] = a[i] * b[i];
-	}
-	return out;
+// --------------------------------------------
+// Element-wise çarpım
+// --------------------------------------------
+Vector elementwise_mul(const Vector& a, const Vector& b) {
+    Vector out(a.size());
+    for (size_t i = 0; i < a.size(); ++i)
+        out[i] = a[i] * b[i];
+    return out;
 }
 
+// --------------------------------------------
+// Dropout
+// --------------------------------------------
 Vector dropout(const Vector& x, float prob, bool training) {
-	if (!training) return x;
+    if (!training) return x;
 
-	std::random_device rd;
-	std::mt19937 gen(rd());
-	std::bernoulli_distrubiton dist(1.0f - prob);
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::bernoulli_distribution dist(1.0f - prob);
 
-	Vector out = x;
-	for (auto& val : out) {
-		val *= dist(gen) = 1.0f : 0.0f;
-	}
-	return out;
+    Vector out = x;
+    for (auto& val : out)
+        val *= dist(gen) ? 1.0f : 0.0f;
+    return out;
 }
 
-Vector random_matrix(int rows, int cols) {
-	std::random_device rd;
-	std::mt19937 gen(rd());
-	std::normal_distribution<float> dist(0.0f, 0.02f);
+// --------------------------------------------
+// Matris-vektör çarpımı
+// --------------------------------------------
+Vector matmul(const Matrix& mat, const Vector& vec) {
+    size_t rows = mat.size();
+    size_t cols = vec.size();
+    Vector out(rows, 0.0f);
 
-	Matrix mat(rows, Vector(cols));
-	for (int i = 0; i < rows; ++i) {
-		for (int j = 0; j < cols; ++j) {
-			mat[i][j] = dist(gen);
-		}
-	}
-	return mat;
+    for (size_t i = 0; i < rows; ++i) {
+        for (size_t j = 0; j < cols; ++j) {
+            out[i] += mat[i][j] * vec[j];
+        }
+    }
+    return out;
 }
 
+// --------------------------------------------
+// Rastgele matris üretimi (normal dağılım)
+// --------------------------------------------
+Matrix random_matrix(int rows, int cols) {
+    std::random_device rd;
+    std::mt19937 gen(rd());
+    std::normal_distribution<float> dist(0.0f, 0.02f);
+
+    Matrix mat(rows, Vector(cols));
+    for (int i = 0; i < rows; ++i)
+        for (int j = 0; j < cols; ++j)
+            mat[i][j] = dist(gen);
+
+    return mat;
+}
+
+// --------------------------------------------
+// MLP sınıfı
+// --------------------------------------------
 class MLP {
-	public:
-		MLP(int dim, int hidden_dim, float dropout_rate = 0.1f)
-			: dim(dim), hidden_dim(hidden_dim), dropout_rate(dropout_rate){
-				w1 = random_matrix(hidden_dim, dim);
-				w2 = random_matrix(dim, hidden_dim);
-				w3 = random_matrix(hidden_dim, dim);
-			}
+public:
+    MLP(int dim, int hidden_dim, float dropout_rate = 0.1f)
+        : dim(dim), hidden_dim(hidden_dim), dropout_rate(dropout_rate) 
+    {
+        // Ağırlıkları rastgele başlat
+        w1 = random_matrix(hidden_dim, dim);
+        w2 = random_matrix(dim, hidden_dim);
+        w3 = random_matrix(hidden_dim, dim);
+    }
 
-		Vector forward(const Vector& x_input, bool) {
-			Vector x1 = matmul(w1, x_input);
-			for (auto& val : x1) {
-				val = silu(val);
-			}
+    Vector forward(const Vector& x_input, bool training = true) {
+        // 1. hidden layer ve SiLU aktivasyonu
+        Vector x1 = matmul(w1, x_input);
+        for (auto& val : x1)
+            val = silu(val);
 
-			Vector x3 = matmul(w3, x_input);
-			Vector x = elementwise_mul(x1, x3);
-			x = matmul(w2, x);
-			x = dropout(x, dropout_rate, training);
-			return x;
-		}
+        // 2. skip/elementwise branch
+        Vector x3 = matmul(w3, x_input);
 
-	private:
-		int dim, hidden_dim;
-		float dropout_rate;
-		Matrix w1, w2, w3;
+        // 3. Gated linear unit benzeri element-wise çarpım
+        Vector x = elementwise_mul(x1, x3);
+
+        // 4. Output layer
+        x = matmul(w2, x);
+
+        // 5. Dropout
+        x = dropout(x, dropout_rate, training);
+        return x;
+    }
+
+private:
+    int dim, hidden_dim;
+    float dropout_rate;
+    Matrix w1, w2, w3;
 };
 
+// --------------------------------------------
+// Test
+// --------------------------------------------
 int main() {
     int dim = 4;
     int hidden_dim = 8;
@@ -735,45 +929,55 @@ Böylece ```layer``` neyle çalışıtığını daha iyi biliyor, training süre
 #include <cmath>
 #include <vector>
 
-// Önceki örneklerde yaptığımız Vector temin edebilirsiniz
+using Vector = std::vector<float>;
 
+// --------------------------------------------
+// Layer Normalization
+// --------------------------------------------
 class LayerNorm {
-	public:
-		LayerNorm(int dim, float eps = 1e-8f)
-			: eps(eps), weigth(dim, 1.0f), bias(dim, 0.0f) {}
+public:
+    LayerNorm(int dim, float eps = 1e-8f)
+        : eps(eps), weight(dim, 1.0f), bias(dim, 0.0f) {}
 
-	Vector forward(const Vector &x) {
-		float mean = 0.0f;
-		for (float v : x) mean += v;
-		mean /= x.size();
+    Vector forward(const Vector &x) {
+        // Ortalama hesapla
+        float mean = 0.0f;
+        for (float v : x) mean += v;
+        mean /= x.size();
 
-		float var = 0.0f;
-		for (float v: x) var += (v - mean) * (v - mean);
-		var /= x.size();
+        // Varyans hesapla
+        float var = 0.0f;
+        for (float v : x) var += (v - mean) * (v - mean);
+        var /= x.size();
 
-		float stdv = std::sqrt(var + eps);
+        float stdv = std::sqrt(var + eps);
 
-		Vector out(x.size());
-		for (size_t i = 0; i < x.size(); ++i) {
-			out[i] = ((x[i] - mean) / stdv) * weigths[i] + bias[i];
-		}
+        // Normalizasyon uygula ve ağırlık/bias ekle
+        Vector out(x.size());
+        for (size_t i = 0; i < x.size(); ++i) {
+            out[i] = ((x[i] - mean) / stdv) * weight[i] + bias[i];
+        }
 
-		return out;
-	}
+        return out;
+    }
 
-	private:
-		float eps;
-		Vector weigths, bias;
+private:
+    float eps;
+    Vector weight, bias;
 };
 
+// --------------------------------------------
+// Test
+// --------------------------------------------
 int main() {
-	Vector input = {1.0f, 2.0f, 3.0f, 4.0f};
+    Vector input = {1.0f, 2.0f, 3.0f, 4.0f};
 
-	LayerNorm ln(input.size());
-	Vector ln_out = ln.forward(input);
+    LayerNorm ln(input.size());
+    Vector ln_out = ln.forward(input);
 
     std::cout << "LayerNorm output: ";
     for (auto v : ln_out) std::cout << v << " ";
+    std::cout << std::endl;
 
     return 0;
 }
@@ -786,41 +990,50 @@ int main() {
 #include <cmath>
 #include <vector>
 
-// Önceki örneklerde yaptığımız Vector tanımını edebilirsiniz
+using Vector = std::vector<float>;
 
+// --------------------------------------------
+// RMS Normalization
+// --------------------------------------------
 class RMSNorm {
-	public:
-		RMSNorm(int dim, float eps = 1e-8f)
-			: eps(eps), weights(dim, 1.0f) {}
+public:
+    RMSNorm(int dim, float eps = 1e-8f)
+        : eps(eps), weights(dim, 1.0f) {}  // ağırlıkları 1.0 ile başlat
 
-		Vector forward(const Vector& x) {
-			float mean_sq = 0.0f;
-			for (float v : x) mean_sq += v * v;
-			mean_sq /= x.size();
+    Vector forward(const Vector& x) {
+        // RMS (Root Mean Square) hesapla
+        float mean_sq = 0.0f;
+        for (float v : x) mean_sq += v * v;
+        mean_sq /= x.size();
 
-			float rms = std::sqrt(mean_sq + eps);
+        float rms = std::sqrt(mean_sq + eps);
 
-			Vector out(x.size());
-			for (size_t i = 0; i < x.size(); ++i){
-				out[i] = (x[i] / rms) * weigths[i];
-			}
+        // Normalizasyon uygula ve ağırlıkla çarp
+        Vector out(x.size());
+        for (size_t i = 0; i < x.size(); ++i) {
+            out[i] = (x[i] / rms) * weights[i];
+        }
 
-			return out;
-		}
+        return out;
+    }
 
-	private:
-		float eps;
-		Vector weigths;
-}
+private:
+    float eps;
+    Vector weights;
+};
 
+// --------------------------------------------
+// Test
+// --------------------------------------------
 int main() {
-	Vector input = {1.0f, 2.0f, 3.0f, 4.0f};
+    Vector input = {1.0f, 2.0f, 3.0f, 4.0f};
 
-	RMSNorm rmsnorm(input.size());
-	Vector rmsnorm_out = rmsnorm.forward(input);
+    RMSNorm rmsnorm(input.size());
+    Vector rmsnorm_out = rmsnorm.forward(input);
 
     std::cout << "RMSNorm output: ";
     for (auto v : rmsnorm_out) std::cout << v << " ";
+    std::cout << std::endl;
 
     return 0;
 }
@@ -834,102 +1047,86 @@ int main() {
 #include <iostream>
 #include <vector>
 #include <cmath>
+#include <random>
+#include <iomanip>
 
-// Önceki örneklerde yaptığımız Vector tanımını, MLP, LayerNorm ve RMSNorm sınıflarını ve alibi_attention fonsksiyonlarını temin edebilirsiniz
+using Vector = std::vector<float>;
+using Matrix = std::vector<Vector>;
+
+// --------------------------------------------
+// Önceki örneklerden temin edilen fonksiyonlar:
+// matmul, transpose, softmax, alibi_attention, random_matrix
+// LayerNorm, MLP, Linear sınıfları
+// add ve apply_layer_norm
+// --------------------------------------------
 
 Matrix add(const Matrix& A, const Matrix& B) {
-	Matrix result = A;
-
-	for (size_t i = 0; i < A.size(); ++i) {
-		for(size_t j = 0; j < A[i].size(); ++j) {
-			result[i][j] += B[i][j];
-		}
-	}
-
-	return result;
+    Matrix result = A;
+    for (size_t i = 0; i < A.size(); ++i)
+        for (size_t j = 0; j < A[i].size(); ++j)
+            result[i][j] += B[i][j];
+    return result;
 }
 
 Matrix apply_layer_norm(const Matrix& M, LayerNorm& norm) {
-	Matrix result;
-
-	for (const auto& row : M) {
-		result.push_back(norm.forward(row));
-	}
-
-	return result;
+    Matrix result;
+    for (const auto& row : M)
+        result.push_back(norm.forward(row));
+    return result;
 }
 
-class Linear {
-	public:
-		Linear(int in_dim, int out_dim) {
-			weights = random_matrix(out_dim, in_dim);
-		}
-
-		Vector forward(const Vector& input) {
-			return matmul(weights, input);
-		}
-
-		Matrix forward(const Matrix& inputs) {
-			Matrix out;
-
-			for (const auto& vec : inputs) {
-				out.push_back(forward(vec));
-			}
-
-			return out;
-		}
-	private:
-		Matrix weights;
-};
-
+// --------------------------------------------
+// Transformer Block
+// --------------------------------------------
 class TransformerBlock {
-	public:
-		TransformerBlock(int dim, int hidden_dim, float slope = 0.5f, float dropout_rate = 0.1f)
-			:
-			norm1(dim),
-			norm2(dim),
-			wq(dim, dim),
-			wk(dim, dim),
-			wv(dim, dim),
-			mlp(dim, hidden_dim, dropout_rate),
-			slope(slope) {}
+public:
+    TransformerBlock(int dim, int hidden_dim, float slope = 0.5f, float dropout_rate = 0.1f)
+        : norm1(dim), norm2(dim),
+          wq(dim, dim), wk(dim, dim), wv(dim, dim),
+          mlp(dim, hidden_dim, dropout_rate),
+          slope(slope) {}
 
-		Matrix forward(const Vector& x) {
-			Matrix x_norm1 = apply_layer_norm(x, norm1);
+    Matrix forward(const Matrix& x) {
+        // 1. LayerNorm + Attention
+        Matrix x_norm1 = apply_layer_norm(x, norm1);
 
-			Matrix query = wq.forward(x_norm1);
-			Matrix key = wk.forward(x_norm1);
-			Matrix value = wv.forward(x_norm1);
+        Matrix query = wq.forward(x_norm1);
+        Matrix key   = wk.forward(x_norm1);
+        Matrix value = wv.forward(x_norm1);
 
-			Matrix attn_output = alibi_attention(query, key, value, slope);
+        Matrix attn_output = alibi_attention(query, key, value, slope);
 
-			Matrix res1 = add(x, attn_output);
+        // Residual connection
+        Matrix res1 = add(x, attn_output);
 
-			Matrix x_norm2 = apply_layer_norm(res1, norm2);
-			Matrix ff_out;
-			for (const auto& vec : x_norm2) {
-				ff_out.push_back(mlp.forward(vec, true));
-			}
+        // 2. LayerNorm + Feed-Forward
+        Matrix x_norm2 = apply_layer_norm(res1, norm2);
+        Matrix ff_out;
+        for (const auto& vec : x_norm2)
+            ff_out.push_back(mlp.forward(vec, true));
 
-			Matrix res2 = add(res1, ff_out);
-			return res2;
-		}
+        // Residual connection
+        Matrix res2 = add(res1, ff_out);
 
-	private:
-		LayerNorm norm1, norm2;
-		MLP mlp;
-		Linear wq, wk, wv;
-		float slope;
+        return res2;
+    }
 
-		Matrix add(const)
+private:
+    LayerNorm norm1, norm2;
+    Linear wq, wk, wv;
+    MLP mlp;
+    float slope;
 };
 
+// --------------------------------------------
+// Test
+// --------------------------------------------
 int main() {
-	int seq_len = 3;
-	int dim = 4;
-	int hidden_dim = 8;
+    int seq_len = 3;
+    int dim = 4;
+    int hidden_dim = 8;
 
-	Matrix input = {
+    Matrix input = {
         {0.1f, 0.2f, 0.3f, 0.4f},
         {0.5f, 0.6f, 0.7f, 0.8f},
         {0.9f, 1.0f, 1.1f, 1.2f}
@@ -940,6 +1137,7 @@ int main() {
     Matrix output = block.forward(input);
 
     std::cout << "Transformer Block Output:\n";
+    std::cout << std::fixed << std::setprecision(4);
     for (const auto& row : output) {
         for (float val : row)
             std::cout << val << "\t";
@@ -948,7 +1146,6 @@ int main() {
 
     return 0;
 }
-
 ```
 
 Bu bileşenler ve teknikler birlikte çalıştığında ```transformer``` mimarisini güçlü ve eğitilebilir yapıyor. Birazdan ```transformer```modellerini deployment aşamasında nasıl daha verimli yapabileceğimiz hakkında ```inference``` aşaması pratiklerine bakacağız.
@@ -969,179 +1166,187 @@ Bu bileşenler ve teknikler birlikte çalıştığında ```transformer``` mimari
 	- Özellikle ```autoregressive generation``` tarafında efektif.
 
 ```
+#include <iostream>
 #include <vector>
+#include <algorithm>
 #include <stdexcept>
 
-// Önceki örneklerde yaptığımız Vector tanımını temin edebilirsiniz
+// Alias
+using Vector = std::vector<float>;
 
+// KVCache: Key ve Value cache'lerini saklamak için
 class KVCache {
-	public:
-		KVCache(int max_batch_size, int max_seq_length, int num_heads, int head_dim)
-			: max_batch_size(max_batch_size), max_seq_length(max_seq_length), num_heads(num_heads), head_dim(head_dim) {
-				init_cache();
-			}
+public:
+    KVCache(int max_batch_size, int max_seq_length, int num_heads, int head_dim)
+        : max_batch_size(max_batch_size), max_seq_length(max_seq_length),
+          num_heads(num_heads), head_dim(head_dim) {
+        init_cache();
+    }
 
-	private:
-		void init_cache() {
-			size_t total_size = (size_t)max_batch_size * max_seq_length * num_heads * head_dim;
-			key_cache.resize(total_size);
-			value_cache.resize(total_size);
-		}
+private:
+    void init_cache() {
+        size_t total_size = (size_t)max_batch_size * max_seq_length * num_heads * head_dim;
+        key_cache.resize(total_size, 0.0f);
+        value_cache.resize(total_size, 0.0f);
+    }
 
-		inline size_t index(int b, int t, int h, int d) const {
-			if(b >= max_batch_size || t >= max_seq_length || h >= num_heads || d >= head_dim) {
-				throw std::out_of_range("KVCache index out of bounds");
-			}
+    inline size_t index(int b, int t, int h, int d) const {
+        if (b >= max_batch_size || t >= max_seq_length || h >= num_heads || d >= head_dim) {
+            throw std::out_of_range("KVCache index out of bounds");
+        }
+        // Row-major flattening: b -> t -> h -> d
+        return ((size_t)b * max_seq_length * num_heads * head_dim)
+             + ((size_t)t * num_heads * head_dim)
+             + ((size_t)h * head_dim)
+             + (size_t)d;
+    }
 
-			// Row-major flattening
-			return ((size_t)b * max_seq_length * num_heads * head_dim)
-					+ ((size_t)t * num_heads * head_dim)
-					+ ((size_t)h * head_dim)
-					+ (size_t)d
-				;
-		}
+public:
+    // Key ve Value'lara erişim
+    float& key(int b, int t, int h, int d) { return key_cache[index(b,t,h,d)]; }
+    float& value(int b, int t, int h, int d) { return value_cache[index(b,t,h,d)]; }
 
-	public:
-		float& key(int b, int t, int h, int d) {
-			return key_cache[index(b, t, h, d)];
-		}
+    const float& key(int b, int t, int h, int d) const { return key_cache[index(b,t,h,d)]; }
+    const float& value(int b, int t, int h, int d) const { return value_cache[index(b,t,h,d)]; }
 
-		float& value(int b, int t, int h, int d) {
-			return value_cache[index(b, t, h, d)];
-		}
+    // Cache'i sıfırla
+    void clear() {
+        std::fill(key_cache.begin(), key_cache.end(), 0.0f);
+        std::fill(value_cache.begin(), value_cache.end(), 0.0f);
+    }
 
-		const float& key(int b, int t, int h, int d) const {
-			return key_cache[index(b, t, h, d)];
-		}
+private:
+    int max_batch_size;
+    int max_seq_length;
+    int num_heads;
+    int head_dim;
 
-		const float& value(int b, int t, int h, int d) const {
-			return value_cache[index(b, t, h, d)];
-		}
-
-		void clear() {
-			std::fill(key_cache.begin(), key_cache.end(), 0.0f);
-			std::fill(value_cache.begin(), value_cache.end(), 0.0f);
-		}
-
-	private:
-		int max_batch_size;
-		int max_seq_length;
-		int num_heads;
-		int head_dim;
-
-		Vector key_cache;
-		Vector value_cache;
+    Vector key_cache;
+    Vector value_cache;
 };
 
 int main() {
-    KVCache cache(2, 4, 2, 3);
+    KVCache cache(2, 4, 2, 3); // batch=2, seq_len=4, num_heads=2, head_dim=3
 
-    cache.key(0, 0, 0, 0) = 0.1f;
-    cache.key(0, 0, 0, 1) = 0.2f;
-    cache.key(0, 0, 0, 2) = 0.3f;
+    // Örnek key ve value atama
+    cache.key(0,0,0,0) = 0.1f;
+    cache.key(0,0,0,1) = 0.2f;
+    cache.key(0,0,0,2) = 0.3f;
 
-    cache.value(0, 0, 0, 0) = 1.1f;
-    cache.value(0, 0, 0, 1) = 1.2f;
-    cache.value(0, 0, 0, 2) = 1.3f;
+    cache.value(0,0,0,0) = 1.1f;
+    cache.value(0,0,0,1) = 1.2f;
+    cache.value(0,0,0,2) = 1.3f;
 
     std::cout << "Keys for batch=0, seq=0, head=0: ";
-    for (int d = 0; d < 3; d++) {
-        std::cout << cache.key(0, 0, 0, d) << " ";
-    }
+    for (int d = 0; d < 3; ++d) std::cout << cache.key(0,0,0,d) << " ";
     std::cout << "\n";
 
     std::cout << "Values for batch=0, seq=0, head=0: ";
-    for (int d = 0; d < 3; d++) {
-        std::cout << cache.value(0, 0, 0, d) << " ";
-    }
+    for (int d = 0; d < 3; ++d) std::cout << cache.value(0,0,0,d) << " ";
     std::cout << "\n";
 
     cache.clear();
     std::cout << "After clear(), first key element = " << cache.key(0,0,0,0) << "\n";
+
+    return 0;
 }
 ```
 
 Önceden implemente ettiğimiz ```TransformerBlock```umuz genişletip KVCache'i implemente ederek daha verimli olur dediğimiz yöntemi uygulayabiliriz:
 
 ```
-
 class TransformerBlock {
-	public:
-    	// ...var olan diğer kodlar
+public:
+    TransformerBlock(int dim, int hidden_dim, KVCache* cache = nullptr, float slope = 0.5f)
+        : norm1(dim), norm2(dim), wq(dim, dim), wk(dim, dim), wv(dim, dim),
+          mlp(dim, hidden_dim), slope(slope), kv_cache(cache) {}
 
-		TransformerBlock(int dim, int hidden_dim, float slope = 0.5f, float dropout_rate = 0.1f)
-	        : norm1(dim),
-	          // ...var olan diğer kodlar
-	          kv_cache(nullptr) {}  // initially no cache
+    Matrix forward(const Matrix &x, int batch_idx = 0) {
+        // LayerNorm uygulanır
+        Matrix x_norm1 = apply_layer_norm(x, norm1);
 
+        // Query oluştur
+        Matrix query = wq.forward(x_norm1);
 
-    	// ...var olan diğer kodlar
+        Matrix key, value;
+        if (kv_cache != nullptr) {
+            get_or_compute_key_value(x_norm1, key, value, batch_idx);
+        } else {
+            key = wk.forward(x_norm1);
+            value = wv.forward(x_norm1);
+        }
 
-		// forward pass metodumuzu kv_cache'i kullanması için modifiye etmemiz gerekiyor.
-		Matrix forward(const Matrix &x, int batch_idx = 0) {
-    		// ...var olan diğer kodlar
+        // Attention (ALiBi veya başka) uygulanır
+        Matrix attn_output = alibi_attention(query, key, value, slope);
 
-			Matrix query = wq.forward(x_norm1);
-			Matrix key, value;
+        // Residual bağlantı
+        Matrix res1 = add(x, attn_output);
 
-			if (kv_cache != nullptr) {
-				get_or_compute_key_value(key, value, batch_idx);
-			}
-			else {
-				key = wk.forward(x_norm1);
-				value = wv.forward(x_norm1);
-			}
+        // LayerNorm ve MLP
+        Matrix x_norm2 = apply_layer_norm(res1, norm2);
+        Matrix ff_out;
+        for (const auto& vec : x_norm2) {
+            ff_out.push_back(mlp.forward(vec, true));
+        }
 
-	    	// ...var olan diğer kodlar
-		}
+        Matrix res2 = add(res1, ff_out);
+        return res2;
+    }
 
-	private:
-		void get_or_compute_key_value(const Matrix& x, Matrix& key, Matrix& value, int batch_idx) {
-			size_t sequence_length = x.size();
-			size_t dim = x[0].size();
+private:
+    void get_or_compute_key_value(const Matrix& x, Matrix& key, Matrix& value, int batch_idx) {
+        size_t sequence_length = x.size();
+        size_t dim = x[0].size();
 
-			key.resize(sequence_length, Vector(dim));
-			value.resize(sequence_length, Vector(dim));
+        key.resize(sequence_length, Vector(dim));
+        value.resize(sequence_length, Vector(dim));
 
-		    std::vector<size_t> compute_indices;
-		    for (size_t t = 0; t < seq_len; t++) {
-		        if (kv_cache->key(batch_idx, t, 0, 0) == 0.0f) {
-		            compute_indices.push_back(t);
-		        }
-		    }
+        // Yeni hesaplanacak zaman adımlarını belirle
+        std::vector<size_t> compute_indices;
+        for (size_t t = 0; t < sequence_length; t++) {
+            // 0 değeri ile kontrol etmek yerine uygun bir sentinel veya flag kullan
+            bool empty = true;
+            for (size_t d = 0; d < dim; d++) {
+                if (kv_cache->key(batch_idx, t, 0, d) != 0.0f) {
+                    empty = false;
+                    break;
+                }
+            }
+            if (empty) compute_indices.push_back(t);
+        }
 
-			if (!compute_indices.empty()) {
-		        Matrix x_to_compute;
-		        for (size_t t : compute_indices) x_to_compute.push_back(x[t]);
+        if (!compute_indices.empty()) {
+            Matrix x_to_compute;
+            for (size_t t : compute_indices) x_to_compute.push_back(x[t]);
 
-		        Matrix computed_keys = wk.forward(x_to_compute);
-		        Matrix computed_values = wv.forward(x_to_compute);
+            Matrix computed_keys = wk.forward(x_to_compute);
+            Matrix computed_values = wv.forward(x_to_compute);
 
-		        for (size_t i = 0; i < compute_indices.size(); i++) {
-		            size_t t = compute_indices[i];
-		            for (size_t d = 0; d < dim; d++) {
-		                kv_cache->key(batch_idx, t, 0, d) = computed_keys[i][d];
-		                kv_cache->value(batch_idx, t, 0, d) = computed_values[i][d];
-		            }
-		        }
-		    }
+            for (size_t i = 0; i < compute_indices.size(); i++) {
+                size_t t = compute_indices[i];
+                for (size_t d = 0; d < dim; d++) {
+                    kv_cache->key(batch_idx, t, 0, d) = computed_keys[i][d];
+                    kv_cache->value(batch_idx, t, 0, d) = computed_values[i][d];
+                }
+            }
+        }
 
-		    for (size_t t = 0; t < seq_len; t++) {
-		        for (size_t d = 0; d < dim; d++) {
-		            key[t][d] = kv_cache->key(batch_idx, t, 0, d);
-		            value[t][d] = kv_cache->value(batch_idx, t, 0, d);
-		        }
-		    }
-		}
+        // Cache’den oku
+        for (size_t t = 0; t < sequence_length; t++) {
+            for (size_t d = 0; d < dim; d++) {
+                key[t][d] = kv_cache->key(batch_idx, t, 0, d);
+                value[t][d] = kv_cache->value(batch_idx, t, 0, d);
+            }
+        }
+    }
 
-	public:
-    	// ...var olan diğer kodlar
-
-	private:
-    	// ...var olan diğer kodlar
-		KVCache* kv_cache;
+private:
+    LayerNorm norm1, norm2;
+    Linear wq, wk, wv;
+    MLP mlp;
+    float slope;
+    KVCache* kv_cache;
 };
-
 ```
 
 ### Top-k sampling
@@ -1152,37 +1357,36 @@ En yüksek olasılığa sahip $k$ tane kelime içinden biraz rastgelelik eklenir
 #include <vector>
 #include <algorithm>
 #include <numeric>
-#include <cmath>
-#include <stdexcept>
+#include <limits>
 
-constexpr double INFINITY = std::numeric_limits<double>::infinity();
+using Vector = std::vector<double>;
 
-Vector top_k_logits(const Vector& logits, int k) {
-	if (k <= 0) throw std::out_of_range("k number cannot be less and equal to 0");
-	if (k > logits.size()) return logits;
+Vector top_k_logits(const Vector& logits, size_t k) {
+    if (k == 0) throw std::out_of_range("k number cannot be 0");
+    if (k >= logits.size()) return logits;
 
-	std::vector<size_t> indices(logits.size());
-	std::iota(indices.begin(), indices.end(), 0);
+    std::vector<size_t> indices(logits.size());
+    std::iota(indices.begin(), indices.end(), 0);
 
-	std::partial_sort(indices.begin(), indices.begin() + k, indices.end(),
-		[&logits](size_t i, size_t j){ return logits[i] > logits[j]; }
-	);
+    std::partial_sort(indices.begin(), indices.begin() + k, indices.end(),
+        [&logits](size_t i, size_t j) { return logits[i] > logits[j]; });
 
-	Vector output(logits.size(), -INFINITY);
-	for (int i = 0; i < k; i++) {
-		output[indices[i]] = logits[indices[i]];
-	}
+    Vector output(logits.size(), -std::numeric_limits<double>::infinity());
+    for (size_t i = 0; i < k; i++) {
+        output[indices[i]] = logits[indices[i]];
+    }
 
-	return output;
+    return output;
 }
 
 int main() {
     Vector logits = {1.0, 2.0, 0.5, 3.0, 0.1};
 
     Vector output = top_k_logits(logits, 2);
-    for (const auto& val : output) {
+    for (double val : output) {
         std::cout << val << "\t";
     }
+    std::cout << std::endl;
 
     return 0;
 }
@@ -1201,73 +1405,84 @@ Olasılık sırasına göre dizilmiş kelimelerden, toplam olasılığı $p$'yi 
 #include <numeric>
 #include <cmath>
 #include <random>
+#include <limits>
 #include <stdexcept>
 
-constexpr double INFINITY = std::numeric_limits<double>::infinity();
+using Vector = std::vector<double>;
 
-Vector top_p_logits(const Vector& logits, float prob = 1.0f) {
-	std::vector<size_t> indices(logits.size());
-	std::iota(indices.begin(), indices.end(), 0);
-
-	std::sort(indices.begin(), indices.end(),
-		[&logits](size_t i, size_t j) { return logits[i] > logits[j]; }
-	);
-
-	Vector probs = softmax(logits);
-
-	Vector cumulative(probs.size());
-	cumulative[0] = probs[indices[0]];
-	for (size_t i = 1; 1 < indices.size(); ++i) {
-		cumulative[i] = cumulative[i - 1] + probs[indices[i]];
-	}
-
-	Vector new_logits(logits.size(), -INFINITY);
-	for (size_t i = 0; i < indices.size(); ++i) {
-		if (cumulative[i] >= p) break;
-
-		new_logits[indices[i]] = logits[indices[i]];
-	}
-
-	return new_logits;
+// Softmax fonksiyonu
+Vector softmax(const Vector& logits) {
+    Vector out(logits.size());
+    double max_logit = *std::max_element(logits.begin(), logits.end());
+    double sum = 0.0;
+    for (size_t i = 0; i < logits.size(); ++i) {
+        out[i] = std::exp(logits[i] - max_logit);
+        sum += out[i];
+    }
+    for (double& val : out) val /= sum;
+    return out;
 }
 
+// Top-p (nucleus) logits filtreleme
+Vector top_p_logits(const Vector& logits, double prob = 1.0) {
+    std::vector<size_t> indices(logits.size());
+    std::iota(indices.begin(), indices.end(), 0);
+
+    std::sort(indices.begin(), indices.end(),
+        [&logits](size_t i, size_t j) { return logits[i] > logits[j]; });
+
+    Vector probs = softmax(logits);
+
+    Vector cumulative(probs.size());
+    cumulative[0] = probs[indices[0]];
+    for (size_t i = 1; i < indices.size(); ++i) {
+        cumulative[i] = cumulative[i - 1] + probs[indices[i]];
+    }
+
+    Vector new_logits(logits.size(), -std::numeric_limits<double>::infinity());
+    for (size_t i = 0; i < indices.size(); ++i) {
+        if (cumulative[i] > prob) break;
+        new_logits[indices[i]] = logits[indices[i]];
+    }
+
+    return new_logits;
+}
+
+// Discrete sampling
 size_t sample_from_probs(const Vector& probs) {
-	static std::random_device rd;
-	static std::mt19937 gen(rd);
-
-	std::discrete_distribution<size_t> dist(probs.begin(), probs.end());
-	return dist(gen);
+    static std::random_device rd;
+    static std::mt19937 gen(rd());
+    std::discrete_distribution<size_t> dist(probs.begin(), probs.end());
+    return dist(gen);
 }
 
-size_t sample(const Vector& logits, float temperature = 0.0f, float top_p = 0.8f) {
-	Vector filtered_logits = logits;
-	if(temperature >= 0) throw std::out_of_range("Sample temperature cannot be less than 0");
+// Token sampling
+size_t sample(const Vector& logits, double temperature = 1.0, double top_p = 0.8) {
+    if (temperature < 0.0) throw std::out_of_range("Sample temperature cannot be less than 0");
 
-	if (0.0f == temperature) {
-		return std::distance(filtered_logits.begin(), std::max_element(filtered_logits.begin(), filtered_logits.end()));
-	}
+    if (temperature == 0.0) {
+        // Greedy sampling
+        return std::distance(logits.begin(), std::max_element(logits.begin(), logits.end()));
+    }
 
-	filtered_logits = top_p_logits(logits, top_p);
+    Vector filtered_logits = top_p_logits(logits, top_p);
 
-	Vector scaled_logits(filtered_logits.size());
-	float max_logit = *std::max_element(filtered_logits.begin(), filtered_logits.end());
+    Vector scaled_logits(filtered_logits.size());
+    double max_logit = *std::max_element(filtered_logits.begin(), filtered_logits.end());
+    double sum = 0.0;
 
-	float sum = 0.0f;
-	for (size_t i = 0; i < filtered_logits.size(); ++i) {
-		if (filtered_logits[i] == -INFINITY) {
-			scaled_logits[i] = 0.0f;
-			continue;
-		}
+    for (size_t i = 0; i < filtered_logits.size(); ++i) {
+        if (filtered_logits[i] == -std::numeric_limits<double>::infinity()) {
+            scaled_logits[i] = 0.0;
+            continue;
+        }
+        scaled_logits[i] = std::exp((filtered_logits[i] - max_logit) / temperature);
+        sum += scaled_logits[i];
+    }
 
-		scaled_logits[i] = std::exp((filtered_logits[i] - max_logit) / temperature);
-		sum += scaled_logits[i];
-	}
+    for (double& val : scaled_logits) val /= sum;
 
-	for (float& val : scaled_logits) {
-		val /= sum;
-	}
-
-	return sample_from_probs(scaled_logits);
+    return sample_from_probs(scaled_logits);
 }
 
 int main() {
@@ -1304,11 +1519,25 @@ int main() {
 ```
 #include <iostream>
 #include <vector>
-#include <string>
 #include <algorithm>
-#include <functional>
 #include <numeric>
 #include <cmath>
+#include <functional>
+#include <random>
+
+using Vector = std::vector<double>;
+
+Vector softmax(const Vector& logits) {
+    Vector out(logits.size());
+    double max_logit = *std::max_element(logits.begin(), logits.end());
+    double sum = 0.0;
+    for (size_t i = 0; i < logits.size(); ++i) {
+        out[i] = std::exp(logits[i] - max_logit);
+        sum += out[i];
+    }
+    for (double& val : out) val /= sum;
+    return out;
+}
 
 struct Beam {
     std::vector<int> seq;
@@ -1316,23 +1545,19 @@ struct Beam {
     bool finished = false;
 };
 
-
 std::vector<int> beam_search(
-    std::function<std::vector<double>(const std::vector<int>&)> model,
+    std::function<Vector(const std::vector<int>&)> model,
     int start_token,
     int eos_token,
     int beam_size = 4,
     int max_length = 50
 ) {
-    std::vector<Beam> beams = {
-        { { start_token }, 0.0, false }
-    };
+    std::vector<Beam> beams = { { { start_token }, 0.0, false } };
 
     for (int step = 0; step < max_length; ++step) {
         std::vector<Beam> new_beams;
 
         for (auto& beam : beams) {
-            // Eğer beam bitmişse, olduğu gibi taşınır
             if (beam.finished) {
                 new_beams.push_back(beam);
                 continue;
@@ -1344,38 +1569,31 @@ std::vector<int> beam_search(
             std::vector<int> indices(probs.size());
             std::iota(indices.begin(), indices.end(), 0);
 
+            int k = std::min<int>(beam_size, probs.size());
             std::partial_sort(
-                indices.begin(), indices.begin() + beam_size, indices.end(),
+                indices.begin(), indices.begin() + k, indices.end(),
                 [&](int a, int b) { return probs[a] > probs[b]; }
             );
 
-            for (int i = 0; i < beam_size; ++i) {
+            for (int i = 0; i < k; ++i) {
                 int token = indices[i];
                 double prob = probs[token];
                 Beam new_beam = beam;
                 new_beam.seq.push_back(token);
-                // Olasılık çarpımlarında çok küçülür o yüzden logaritmasını alıp ekliyoruz (underflow problemi).
-                // https://www.geeksforgeeks.org/machine-learning/underflow-and-overflow-with-numerical-computation/
                 new_beam.score += std::log(prob + 1e-9);
-
-                if (token == eos_token) {
-                    new_beam.finished = true;
-                }
-
+                if (token == eos_token) new_beam.finished = true;
                 new_beams.push_back(new_beam);
             }
         }
 
-        // Skorları sıralayıp en iyi beam_size tut
+        int k = std::min<int>(beam_size, new_beams.size());
         std::partial_sort(
-            new_beams.begin(), new_beams.begin() + beam_size, new_beams.end(),
+            new_beams.begin(), new_beams.begin() + k, new_beams.end(),
             [](const Beam& a, const Beam& b) { return a.score > b.score; }
         );
-
-        new_beams.resize(beam_size);
+        new_beams.resize(k);
         beams = std::move(new_beams);
 
-        // Eğer tüm beam’ler bitmişse erkenden durdur
         if (std::all_of(beams.begin(), beams.end(),
                         [](const Beam& b) { return b.finished; })) {
             break;
@@ -1385,20 +1603,20 @@ std::vector<int> beam_search(
     return beams[0].seq;
 }
 
-std::vector<double> dummy_model(const std::vector<int>& seq) {
-    int vocab_size = 6; // [0,1,2,3,4,5] diyelim
-    std::vector<double> logits(vocab_size);
+// Dummy model
+Vector dummy_model(const std::vector<int>& seq) {
+    int vocab_size = 6;
+    static std::mt19937 gen(std::random_device{}());
+    std::uniform_real_distribution<> dist(0.0, 10.0);
 
-    for (int i = 0; i < vocab_size; ++i) {
-        logits[i] = (double)(rand() % 100) / 10.0;
-    }
-
+    Vector logits(vocab_size);
+    for (int i = 0; i < vocab_size; ++i) logits[i] = dist(gen);
     return logits;
 }
 
 int main() {
     int start_token = 0;
-    int eos_token = 5; // mesela 5 numaralı token EOS olsun
+    int eos_token = 5;
 
     std::vector<int> result = beam_search(dummy_model, start_token, eos_token, 3, 20);
 
@@ -1421,72 +1639,64 @@ int main() {
 #include <iostream>
 #include <vector>
 #include <tuple>
-#include <cmath>
 #include <algorithm>
+#include <cmath>
 
+using Vector = std::vector<float>;
 using QuantizedVector = std::vector<uint8_t>;
 
 std::tuple<QuantizedVector, float, float> quantize(const Vector& x, int num_bits = 8) {
-	float q_min = 0;
-	// (1 << num_bits)Bitwise left shift
-	// it means shift the binary value 1 to the left by num_bits positions
-	// equivalent to calculate pow(2, num_bits)
-	// (1 << 8) = 256
-	// qmax = 256 - 1 = 255.0f
-	float q_max = static_cast<float>((1 << num_bits) - 1);
+    float q_min = 0.0f;
+    float q_max = static_cast<float>((1 << num_bits) - 1);
 
-	auto [min_it, max_it] = std::minmax_element(x.begin, x.end());
-	float min_val = *min_it;
-	float max_val = *max_it;
+    auto [min_it, max_it] = std::minmax_element(x.begin(), x.end());
+    float min_val = *min_it;
+    float max_val = *max_it;
 
-	float scale = (max_val - min_val) / (q_max - q_min);
-	if (scale == 0.0f) scale = 1e-8f;
+    float scale = (max_val - min_val) / (q_max - q_min);
+    if (scale == 0.0f) scale = 1e-8f;
 
-	float zero_point = q_min - min_val / scale;
+    float zero_point = q_min - min_val / scale;
 
-	QuantizedVector q_x;
-	q_x.reserve(x.size());
+    QuantizedVector q_x;
+    q_x.reserve(x.size());
 
-	for (float val : x) {
-		float q = std::round(val / scale + zero_point);
-		q = std::min(q_max, std::max(q_min, q));
-		q_x.push_back(static_cast<uint8_t>(q));
-	}
+    for (float val : x) {
+        float q = std::round(val / scale + zero_point);
+        q = std::min(q_max, std::max(q_min, q));
+        q_x.push_back(static_cast<uint8_t>(q));
+    }
 
-	return { q_x, scale, zero_point };
+    return { q_x, scale, zero_point };
 }
 
 Vector dequantize(const QuantizedVector& q_x, float scale, float zero_point) {
-	Vector x;
-	x.reserve(q_x.size());
+    Vector x;
+    x.reserve(q_x.size());
 
-	for (uint8_t q : q_x) {
-		float val = scale * (static_cast<float>(q) - zero_point);
-		x.push_back(val);
-	}
+    for (uint8_t q : q_x) {
+        float val = scale * (static_cast<float>(q) - zero_point);
+        x.push_back(val);
+    }
 
-	return x;
+    return x;
 }
 
 int main() {
-	Vector input = { 0.0f, 1.5f, 2.0f, 3.7f, 4.0f };
+    Vector input = { 0.0f, 1.5f, 2.0f, 3.7f, 4.0f };
 
-	auto [q_x, scale, zero_point] = quantize(input);
+    auto [q_x, scale, zero_point] = quantize(input);
 
-	std::cout << "Quantized values " ;
-	for (auto q : q_x) {
-		std::cout << static_cast<int>(q) << " ";
-	}
-	std::cout << "\n";
-
-	Vector deq = dequantize(q_x, scale, zero_point);
-	std::cout << "Dequantized values " ;
-    for (float v : deq) {
-        std::cout << v << " ";
-    }
+    std::cout << "Quantized values: ";
+    for (auto q : q_x) std::cout << static_cast<int>(q) << " ";
     std::cout << "\n";
 
-	return 0;
+    Vector deq = dequantize(q_x, scale, zero_point);
+    std::cout << "Dequantized values: ";
+    for (float v : deq) std::cout << v << " ";
+    std::cout << "\n";
+
+    return 0;
 }
 ```
 
@@ -1512,22 +1722,24 @@ Daha verimli bi yapı yapmak için bu sefer tek boyutlu bir vektör olarak tasar
 #### Tensor2D
 ```
 struct Tensor2D {
-	int rows, cols;
-	std::vector<float> data;
+    int rows, cols;
+    std::vector<float> data;
 
-	Tensor2D(int r, int c) : rows(r), cols(c), data(r * c, 0.0f) {}
+    Tensor2D(int r, int c) : rows(r), cols(c), data(r * c, 0.0f) {}
 
-	inline int index(int r, int c) const {
-		return r * cols + c;
-	}
+    inline int index(int r, int c) const {
+        return r * cols + c;
+    }
 
-	float& operator()(int r, int c) const {
-		return data[index(r, c)];
-	}
+    // Const olmayan kullanım (değeri değiştirebilir)
+    float& operator()(int r, int c) {
+        return data[index(r, c)];
+    }
 
-	float operator()(int r, int c) const {
-		return data[index(r, c)];
-	}
+    // Const kullanım (sadece okumak için)
+    float operator()(int r, int c) const {
+        return data[index(r, c)];
+    }
 };
 ```
 
@@ -1537,36 +1749,36 @@ struct Tensor2D {
 #### matmul(Tensor2D)
 ```
 Tensor2D matmul(const Tensor2D& A, const Tensor2D& B) {
-	if (A.cols != B.rows) throw std::runtime_error("invalid matmul dims");
+    if (A.cols != B.rows) throw std::runtime_error("invalid matmul dims");
 
-	// A(n, m) * B(m, k) = C (n, k)
-	Tensor2D C(A.rows, B.cols);
-	for (int i = 0; i < A.rows; ++i) {
-		for (int j = 0; j < B.cols; ++i) {
-			float sum = 0.0.f;
-			for (int k = 0; k < A.cols; ++k) {
-				sum += A(i,k) * B(b, j);
-			}
-			C(i, j) = sum;
-		}
-	}
+    // A(n, m) * B(m, k) = C (n, k)
+    Tensor2D C(A.rows, B.cols);
+    for (int i = 0; i < A.rows; ++i) {
+        for (int j = 0; j < B.cols; ++j) {
+            float sum = 0.0f;
+            for (int k = 0; k < A.cols; ++k) {
+                sum += A(i, k) * B(k, j);
+            }
+            C(i, j) = sum;
+        }
+    }
 
-	return C;
+    return C;
 }
 ```
 
 #### transpose(Tensor2D)
 ```
 Tensor2D transpose(const Tensor2D& A) {
-	Tensor2D At(A.cols, A.rows);
-	for (int i = 0; i < A.rows; ++i) {
-		for (int j = 0; j < A.cols; ++j) {
-			At(j, i) = A(i, j);
-		}
-	}
-
-	return At;
+    Tensor2D At(A.cols, A.rows);
+    for (int i = 0; i < A.rows; ++i) {
+        for (int j = 0; j < A.cols; ++j) {
+            At(j, i) = A(i, j);
+        }
+    }
+    return At;
 }
+
 ```
 
 #### softmax(Tensor2D) - satır bazında
@@ -1575,7 +1787,7 @@ void softmax_inplace(Tensor2D& A) {
 	for (int i = 0; i < A.rows; ++i) {
 		float max_val = -1e9f;
 		for (int j = 0; j < A.cols; ++j) {
-			if(A(i, j) > max_val) max_val = A(i, j);
+			if (A(i, j) > max_val) max_val = A(i, j);
 		}
 
 		float sum_exp = 0.0f;
@@ -1592,13 +1804,11 @@ void softmax_inplace(Tensor2D& A) {
 
 Tensor2D softmax(const Tensor2D& A) {
 	Tensor2D B(A.rows, A.cols);
-	for(int i = 0; i < A.rows; ++i) {
-		for (int j = 0; j < A.cols; ++j) {
+	for (int i = 0; i < A.rows; ++i)
+		for (int j = 0; j < A.cols; ++j)
 			B(i, j) = A(i, j);
-		}
-	}
 
-	softmax(B);
+	softmax_inplace(B);
 	return B;
 }
 ```
@@ -1609,22 +1819,22 @@ struct Linear2D {
 	int in_features, out_features;
 	Tensor2D weight; // shape: (out_features, in_features)
 	std::vector<float> bias; // shape: out_features
-	std::mt19937 gen;
-	std::bernoulli_distrubtion dist;
 
-	Linear2D(int in_f, int out_f) : in_features(in_f), out_features(out_f), weight(out_f, in_f), bias(out_f, 0.0.f) {}
-	Linear2D(int in_f, int out_f, std::vector<float> b) : in_features(in_f), out_features(out_f), weight(out_f, in_f), bias(b.size(), 0.0.f) {
-		for (int i = 0; i < b.size(); ++i) {
-			bias[i] = b[i];
-		}
-	}
-	Linear2D(int in_f, int out_f, bool bias) {
-		if (bias) {
+	Linear2D(int in_f, int out_f)
+		: in_features(in_f), out_features(out_f), weight(out_f, in_f), bias(out_f, 0.0f) {}
+
+	Linear2D(int in_f, int out_f, const std::vector<float>& b)
+		: in_features(in_f), out_features(out_f), weight(out_f, in_f), bias(b) {}
+
+	Linear2D(int in_f, int out_f, bool use_bias)
+		: in_features(in_f), out_features(out_f), weight(out_f, in_f), bias(out_f, 0.0f) 
+	{
+		if (use_bias) {
 			std::random_device rd;
 			std::mt19937 gen(rd());
 			std::uniform_real_distribution<float> dis(-0.1f, 0.1f);
 
-			for (int i = 0; i < bias.size(); ++i) {
+			for (int i = 0; i < out_features; ++i) {
 				bias[i] = dis(gen);
 			}
 		}
@@ -1637,10 +1847,9 @@ struct Linear2D {
 		for (int i = 0; i < input.rows; ++i) {
 			for (int j = 0; j < out_features; ++j) {
 				float sum = 0.0f;
-				float (int k = 0; k < in_features; ++k) {
+				for (int k = 0; k < in_features; ++k) {  // burada parantez hatası düzeltilmeli
 					sum += input(i, k) * weight(j, k);
 				}
-
 				output(i, j) = sum + bias[j];
 			}
 		}
@@ -1660,7 +1869,7 @@ Tensor2D causal_mask(int seq_len) {
 		}
 	}
 	return mask;
-};
+}
 ```
 
 Önceki örneklerimizde kullanıdığımız ```Vector``` tipi 2 bouyutlu bir vektörü temsil ediyordu. Artık çok sayıda örneği aynı anda işlemeye çalışacağımızdan, her örnek ```sequence```(birden fazla tokendan) oluşup, her ```token``` birden ```dimension```(vektör) içereceğinden 3 boyutlu bir tensör kullanmamız gerekiyor.
@@ -1688,38 +1897,37 @@ struct Tensor3D {
 		return data[index(b, s, d)];
 	}
 };
-
 ```
 
 #### Causal Mask(Upper triangle mask)
 ```
-Tensor3D causal_mask(int batch, int seq_len) {
-	Tensor3D mask(batch, seq_len, seq_len);
-	for (int b = 0; b < batch; ++b) {
-		for (int i = 0; i < seq_len; ++i) {
-			for (int j = 0; j < seq_len; ++j) {
-				mask(b, i, j) = (j > i) ? -1e9f : 0.0f;
-			}
-		}
-	}
-	return mask;
-};
+Tensor3D causal_mask(int S_q, int S_kv) {
+    Tensor3D m(1, S_q, S_kv);
+    const float NEG_INF = -1e30f;
+    for (int i = 0; i < S_q; ++i) {
+        for (int j = 0; j < S_kv; ++j) {
+            m(0, i, j) = (j <= i) ? 0.0f : NEG_INF;
+        }
+    }
+    return m;
+}
 ```
 
 #### softmax(Tensor3D) - satır bazında
-void softmax_inplace(Tensor3D& A) {
+```
+Tensor3D softmax_inplace(Tensor3D& A) {
 	for (int b = 0; b < A.batch; ++b) {
 		for (int l = 0; l < A.seq_len; ++l) {
 			float max_val = -1e9f;
 			for (int d = 0; d < A.dim; ++d) {
 				if(A(b, l, d) > max_val) {
-					max_val = A(b, l ,d);
+					max_val = A(b, l, d);
 				}
 			}
 
 			float sum_exp = 0.0f;
 			for (int d = 0; d < A.dim; ++d) {
-				A(b, l, d) = std::exp(A(b, l, d) - max_value);
+				A(b, l, d) = std::exp(A(b, l, d) - max_val);
 				sum_exp += A(b, l, d);
 			}
 
@@ -1728,9 +1936,11 @@ void softmax_inplace(Tensor3D& A) {
 			}
 		}
 	}
+
+	return A;
 }
 
-void softmax(Tensor3D& A) {
+Tensor3D softmax(const Tensor3D& A) {
 	Tensor3D B(A.batch, A.seq_len, A.dim);
 	for (int b = 0; b < A.batch; ++b) {
 		for (int l = 0; l < A.seq_len; ++l) {
@@ -1740,23 +1950,26 @@ void softmax(Tensor3D& A) {
 		}
 	}
 
-	softmax_inplace(B);
-
-	return B;
+	return softmax_inplace(B);
 }
-
+```
 #### Dropout(Tensor2D)
 ```
+#include <random>
+
 struct Dropout {
-	float dropout_prob;
-	bool tranining;
-	std::mt19937 gen;
-	std::bernoulli_distrubtion dist;
+    float dropout_prob;
+    bool training;
+    std::mt19937 gen;
+    std::bernoulli_distribution dist;
 
-	Dropout(float p) : droupout_prob(p), training(true), gen(std::random_device{}()), dist(1.0f - p) {}
-	Dropout(float p, bool t) : droupout_prob(p), training(t), gen(std::random_device{}()), dist(1.0f - p) {}
+    Dropout(float p) 
+        : dropout_prob(p), training(true), gen(std::random_device{}()), dist(1.0f - p) {}
 
-	template<typename Tensor>
+    Dropout(float p, bool t) 
+        : dropout_prob(p), training(t), gen(std::random_device{}()), dist(1.0f - p) {}
+
+    template<typename Tensor>
     Tensor forward(const Tensor& input) {
         if (!training || dropout_prob == 0.0f) return input;
 
@@ -1766,92 +1979,89 @@ struct Dropout {
         }
         return output;
     }
-}
+};
 ```
 
 #### SingleHeadAttention
 ```
 struct SingleHeadAttention {
-	int dim, head_dim, max_seq_len;
-	Linear2D wq, wk, wv, wo;
-	Dropout attn_dropout, resid_dropout;
+    int dim, head_dim, max_seq_len;
+    Linear2D wq, wk, wv, wo;
+    Dropout attn_dropout, resid_dropout;
 
-	SingleHeadAttention(int d, int hd, float dropout = 0.1f, msl = 32768)
-		: dim(d), head_dim(hd), max_seq_len(msl),
-		wq(d, hd), wk(d, hd), wv(d, hd), wo(hd, d),
-		attn_dropout(dropout), resid_dropout(dropout) {}
+    SingleHeadAttention(int d, int hd, float dropout = 0.1f, int msl = 32768)
+        : dim(d), head_dim(hd), max_seq_len(msl),
+          wq(d, hd), wk(d, hd), wv(d, hd), wo(hd, d),
+          attn_dropout(dropout), resid_dropout(dropout) {}
 
-	Tensor3D forward(const Tensor3D& x) {
-		int B = x.batch;
-		int T = x.seq_len;
-		int D = x.dim;
+    Tensor3D forward(const Tensor3D& x) {
+        int B = x.batch;
+        int T = x.seq_len;
+        int D = x.dim;
 
-		Tensor3D output(B, T, dim);
-		float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+        Tensor3D output(B, T, dim);
+        float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
 
-		for (int b = 0; b < B; ++b) {
-			Tensor2D input(T, D);
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < D; ++d) {
-					input(t, d) = x(b, t, d);
-				}
-			}
+        for (int b = 0; b < B; ++b) {
+            Tensor2D input(T, D);
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < D; ++d)
+                    input(t, d) = x(b, t, d);
 
-			Tensor2D q2d = wq.forward(input);
-			Tensor2D k2d = wk.forward(input);
-			Tensor2D v2d = wv.forward(input);
+            Tensor2D q2d = wq.forward(input);
+            Tensor2D k2d = wk.forward(input);
+            Tensor2D v2d = wv.forward(input);
 
-			Tensor2D kt = transpose(k2d);
-			Tensor2D scores = matmul(q2d, kt);
+            Tensor2D kt = transpose(k2d);
+            Tensor2D scores = matmul(q2d, kt);
 
-			for (auto& val : scores.data) val *= scale;
+            for (auto& val : scores.data) val *= scale;
 
-			Tensor2D msk = causal_mask(T);
-			for (int i = 0; i < T; ++i) {
-				for (int j = 0; j < T; ++j) {
-					scores(i, j) += msk(i, j);
-				}
-			}
+            Tensor2D msk = causal_mask(T);
+            for (int i = 0; i < T; ++i)
+                for (int j = 0; j < T; ++j)
+                    scores(i, j) += msk(i, j);
 
-			softmax_inplace(scores);
-			scores = attn_dropout.forward(scores);
+            softmax_inplace(scores);
+            scores = attn_dropout.forward(scores);
 
-			Tensor2D attn_out = matmul(scores, v2d);
-			Tensord2D out2d = wo.forward(attn_out);
+            Tensor2D attn_out = matmul(scores, v2d);
+            Tensor2D out2d = wo.forward(attn_out);
+            out2d = resid_dropout.forward(out2d);
 
-			out2d = resid_dropout.forward(out2d);
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < dim; ++d)
+                    output(b, t, d) = out2d(t, d);
+        }
 
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < dim; ++d) {
-					output(b, t, d) = out2d(t, d);
-				}
-			}
-		}
-
-		return output;
-	}
+        return output;
+    }
 };
 ```
 
 #### Kullanım Örneği
 ```
 int main() {
-	int batch = 2;
-	int seq_len = 4;
-	int dim = 8;
-	int head_dim = 4;
+    int batch = 2;
+    int seq_len = 4;
+    int dim = 8;
+    int head_dim = 4;
 
-	Tensor3D input(batch, seq_len, dim);
+    Tensor3D input(batch, seq_len, dim);
 
-	for (auto& val : input.dat) {
-		val = static_cast<float>(rand()) / RAND_MAX;
-	}
+    for (auto& val : input.data) {
+        val = static_cast<float>(rand()) / RAND_MAX;
+    }
 
-	SingleHeadAttention attn(dim, head_dim);
-	Tensor3D output = attn.forward(input);
+    SingleHeadAttention attn(dim, head_dim);
+    Tensor3D output = attn.forward(input);
 
-	std::cout << "Output Shape: (" << output.batch ", " << output.seq_len << ", " << output.dim << ")" ;
-	return 0;
+    std::cout << "Output Shape: ("
+              << output.batch << ", "
+              << output.seq_len << ", "
+              << output.dim << ")\n";
+
+    return 0;
 }
 ```
 
@@ -1861,124 +2071,99 @@ int main() {
 
 ```
 struct MultiHeadAttention {
-	int dim, head_dim, max_seq_len;
-	int num_heads_q, num_heads_kv, num_rep;
+    int dim, head_dim, max_seq_len;
+    int num_heads_q, num_heads_kv, num_rep;
 
-	std::vector<Linear2D> wq_heads, wk_heads, wv_heads;
-	Linear2D wo;
+    std::vector<Linear2D> wq_heads, wk_heads, wv_heads;
+    Linear2D wo;
 
-	Dropout attn_dropout, resid_output;
+    Dropout attn_dropout, resid_dropout;
 
-	MultiHeadAttention(int d, int nh_q, int nh_kv = -1, float dropout = 0.1f, int msl = 32768)
-		: dim(d), head_dim(d / nh_q), max_seq_len(msl),
-		num_heads_q(nh_q), num_heads_kv(nh == -1 ? nh_q : nh_kv), num_rep(nh_q / (nh_kv == -1 ? nh_q : nh_kv)),
-		wo(nh_q * (d / nh_q), d),
-		attn_dropout(dropout),
-		resid_dropıut(dropout) {
-		for (int i = 0; i < num_heads_q; ++i) {
-			wq_heads.emplace_back(d, head_dim);
-		}
+    MultiHeadAttention(int d, int nh_q, int nh_kv = -1, float dropout = 0.1f, int msl = 32768)
+        : dim(d),
+          num_heads_q(nh_q),
+          num_heads_kv(nh_kv == -1 ? nh_q : nh_kv),
+          head_dim(d / nh_q),
+          num_rep(nh_q / (nh_kv == -1 ? nh_q : nh_kv)),
+          max_seq_len(msl),
+          wo(nh_q * (d / nh_q), d),
+          attn_dropout(dropout),
+          resid_dropout(dropout)
+    {
+        for (int i = 0; i < num_heads_q; ++i)
+            wq_heads.emplace_back(d, head_dim);
 
-		for (int i = 0; i < num_heads_kv; ++i) {
-			wk_heads.emplace_back(d, head_dim);
-			wv_heads.emplace_back(d, head_dim);
-		}
-	}
+        for (int i = 0; i < num_heads_kv; ++i) {
+            wk_heads.emplace_back(d, head_dim);
+            wv_heads.emplace_back(d, head_dim);
+        }
+    }
 
-	Tensor3D forward(const Tensor3D& x) {
-		int B = x.batch;
-		int T = x.seq_length;
-		int D = x.dim;
+    Tensor3D forward(const Tensor3D& x) {
+        int B = x.batch;
+        int T = x.seq_len;
+        int D = x.dim;
 
-		Tensor3D output(B, T , dim);
-		float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+        Tensor3D output(B, T, dim);
+        float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
 
-		for (int b = 0; b < B; ++b) {
-			Tensor2D input(T, D);
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < D; ++d) {
-					input(t, d) = x(b, t, d);
-				}
-			}
+        for (int b = 0; b < B; ++b) {
+            Tensor2D input(T, D);
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < D; ++d)
+                    input(t, d) = x(b, t, d);
 
-			std::vector<Tensor2D>, qs, ks, vs;
+            std::vector<Tensor2D> qs, ks, vs;
 
-			for (auto& wq : wq_heads) {
-				qs_push_back(wq.forward(input));
-			}
+            for (auto& wq : wq_heads)
+                qs.push_back(wq.forward(input));
 
-			for (int i = 0; i < num_heads_kv; ++i) {
-				ks.push_back(wk[i].forward(input));
-				vs.push_back(wv[i].forward(input));
-			}
+            for (int i = 0; i < num_heads_kv; ++i) {
+                ks.push_back(wk_heads[i].forward(input));
+                vs.push_back(wv_heads[i].forward(input));
+            }
 
-			std::vector<Tensor2D> attn_outputs;
+            std::vector<Tensor2D> attn_outputs;
+            for (int i = 0; i < num_heads_q; ++i) {
+                int kv_i = i / num_rep;
+                Tensor2D q = qs[i];
+                Tensor2D k = ks[kv_i];
+                Tensor2D v = vs[kv_i];
 
-			for (int i = 0; i < num_heads_q; ++i) {
-				int kv_i = i / num_rep;
+                Tensor2D kt = transpose(k);
+                Tensor2D scores = matmul(q, kt);
 
-				Tensor2D q = qs[i];
-				Tensor2D k = ks[i];
-				Tensor2D v = vs[i];
+                for (auto& val : scores.data) val *= scale;
 
-				Tensor2D kt = transpose(k);
-				Tensor2D scores = matmul(q, kt);
-				for (auto& val : scores.data) val *= scale;
+                Tensor2D mask = causal_mask(T);
+                for (int i = 0; i < T; ++i)
+                    for (int j = 0; j < T; ++j)
+                        scores(i, j) += mask(i, j);
 
-				Tensor2D mask = causal_mask(T);
-				for (int i = 0; i < T; ++i) {
-					for (int j = 0; j < T; ++j) {
-						scores(i, j) = mask(i, j);
-					}
-				}
+                softmax_inplace(scores);
+                scores = attn_dropout.forward(scores);
 
-				softmax_inplace(scores);
-				scores = attn_dropout.forwad(scores);
+                Tensor2D attn_out = matmul(scores, v);
+                attn_outputs.push_back(attn_out);
+            }
 
-				Tensor2D attn_out = matmul(scores, v);
-				attn_outputs.push_back(attn_out);
-			}
+            // concat heads
+            Tensor2D concat(T, head_dim * num_heads_q);
+            for (int t = 0; t < T; ++t)
+                for (int h = 0; h < num_heads_q; ++h)
+                    for (int d = 0; d < head_dim; ++d)
+                        concat(t, h * head_dim + d) = attn_outputs[h](t, d);
 
-			/*
-				Input: Attention Heads (attn_outputs)
-				attn_outputs[0] =    // Head 0
-				[ 1  2  3  4 ]        // Token 0
-				[ 5  6  7  8 ]        // Token 1
+            Tensor2D out2d = wo.forward(concat);
+            out2d = resid_dropout.forward(out2d);
 
-				attn_outputs[1] =    // Head 1
-				[ 10 11 12 13 ]
-				[ 14 15 16 17 ]
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < dim; ++d)
+                    output(b, t, d) = out2d(t, d);
+        }
 
-				attn_outputs[2] =    // Head 2
-				[ 20 21 22 23 ]
-				[ 24 25 26 27 ]
-
-				Output: concat
-				concat =            // Shape: [2, 12]
-				[  1  2  3  4   10 11 12 13   20 21 22 23 ]   // Token 0
-				[  5  6  7  8   14 15 16 17   24 25 26 27 ]   // Token 1
-			*/
-			Tensor concat(T, head_dim * num_heads_q);
-			for (int t = 0; t < T; ++t) {
-				for (int h = 0; h < num_heads_q; ++h) {
-					for (int d = 0; d < head_dim; ++d) {
-						concat(t, h * head_dim + d) = attn_outputs[h](t, d);
-					}
-				}
-			}
-
-			Tensor2D out2d = wo.forwad(concat);
-			out2d = resid_dropout.forward(out2d);
-
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < dim; ++d) {
-					output(b, t, d) = out2d(t, d);
-				}
-			}
-		}
-
-		return output;
-	}
+        return output;
+    }
 };
 ```
 
@@ -2007,102 +2192,73 @@ int main() {
 
 ```
 struct MultiQueryAttention {
-	int dim, head_dim, max_seq_len;
-	int num_heads_q;
+    int dim, head_dim, num_heads_q;
+    Linear2D wq, wk, wv, wo;
+    Dropout attn_dropout, resid_dropout;
 
-	Linear2D wq, wk, wv, wo;
-	Dropout attn_dropout, resid_dropout;
+    MultiQueryAttention(int d, int hd, int nhq, float dropout = 0.1f)
+        : dim(d), head_dim(hd), num_heads_q(nhq),
+          wq(d, nhq * hd), wk(d, hd), wv(d, hd), wo(nhq * hd, d),
+          attn_dropout(dropout), resid_dropout(dropout) {}
 
-	MultliQueryAttention(int d, int hd, iny nhq, float dropout = 0.1f, int msl= 32768)
-		: dim(d), head_dim(hd), max_seq_len(msl),
-		 num_heads_q(nhq),
-		wq(d, nhq * hd), wk(d, hd), wv(d, hd), wo(nhq * hd, d),
-		attn_dropout(dropout), resid_dropout(dropout) {}
+    Tensor3D forward(const Tensor3D& x) {
+        int B = x.batch;
+        int T = x.seq_len;
+        int D = x.dim;
 
+        Tensor3D output(B, T, dim);
+        float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
 
-	Tensor3D forward(const Tensor3D& x) {
-		int B = x.batch;
-		int T = x.seq_length;
-		int D = x.dim;
+        for (int b = 0; b < B; ++b) {
+            Tensor2D input(T, D);
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < D; ++d)
+                    input(t, d) = x(b, t, d);
 
-		Tensor3D output(B, T, dim);
-		float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+            Tensor2D q_proj = wq.forward(input); // [T, num_heads_q * head_dim]
+            Tensor2D k_proj = wk.forward(input); // [T, head_dim]
+            Tensor2D v_proj = wv.forward(input); // [T, head_dim]
 
-		for (int b = 0; b < B; ++b) {
-			Tensor2D input(T, D);
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < D; ++d) {
-					input(t, d) = x(b, t, d);
-				}
-			}
+            std::vector<Tensor2D> xq(num_heads_q, Tensor2D(T, head_dim));
+            for (int h = 0; h < num_heads_q; ++h)
+                for (int t = 0; t < T; ++t)
+                    for (int d = 0; d < head_dim; ++d)
+                        xq[h](t, d) = q_proj(t, h * head_dim + d);
 
-			Tensor2D q_proj = wq.forward(input); // [T, num_heads_q * head_dim]
-			Tensor2D k_proj = wk.forward(input); // [T, head_dim]
-			Tensor2D v_proj = wv.forward(input); // [T, head_dim]
+            std::vector<Tensor2D> attn_out(num_heads_q, Tensor2D(T, head_dim));
 
-			std::vector<Tensor2D> xq(num_heads_q, Tensor2D(T, head_dim));
-			for (int h = 0; h < num_heads_q; ++h) {
-				for (int t = 0; t < T; ++t) {
-					for (int d = 0; d < head_dim; ++d) {
-						xq[h](t, d) = q_proj(t, h * head_dim + d);
-					}
-				}
-			}
+            for (int h = 0; h < num_heads_q; ++h) {
+                Tensor2D scores(T, T);
+                for (int i = 0; i < T; ++i) {
+                    for (int j = 0; j < T; ++j) {
+                        float dot = 0.0f;
+                        for (int d = 0; d < head_dim; ++d)
+                            dot += xq[h](i, d) * k_proj(j, d);
+                        scores(i, j) = dot * scale + (j > i ? -1e9f : 0.0f);
+                    }
+                }
 
-			std::vector<Tensor2D> attn_out(num_head, Tensor2D(T, head_dim));
+                softmax_inplace(scores);
+                scores = attn_dropout.forward(scores);
+                attn_out[h] = matmul(scores, v_proj);
+            }
 
-			for (int h = 0; h < num_heads_q; ++h) {
-				Tensor2D scores(T, T);
+            Tensor2D concat(T, head_dim * num_heads_q);
+            for (int t = 0; t < T; ++t)
+                for (int h = 0; h < num_heads_q; ++h)
+                    for (int d = 0; d < head_dim; ++d)
+                        concat(t, h * head_dim + d) = attn_out[h](t, d);
 
-				void compute_masked_attention_scores_inplace(
-					const Tensor2D& query,    // shape: [T, head_dim]
-					const Tensor2D& key,      // shape: [T, head_dim]
-					Tensor2D& scores,         // shape: [T, T] (output)
-					float scale
-				) {
-					int T = query.rows;
-					int head_dim = query.cols;
+            Tensor2D out2d = wo.forward(concat);
+            out2d = resid_dropout.forward(out2d);
 
-					for (int i = 0; i < T; ++i) {
-						for (int j = 0; j < T; ++j) {
-							float dot = 0.0f;
-							for (int d = 0; d < head_dim; ++d) {
-								dot += query(i, d) * key(j, d);
-							}
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < dim; ++d)
+                    output(b, t, d) = out2d(t, d);
+        }
 
-							scores(i, j) = dot * scale + (j > i ? -1e9f : 0.0f);
-						}
-					}
-				}
-
-				compute_masked_attention_scores_inplace(xq, k_proj, scores, scale);
-				softmax_inplace(scores);
-
-				scores = attn_dropout.forward(scores);
-				attn_out[h] = matmul(scores, v_proj);
-			}
-
-			Tensor2D concat(T, head_dim * num_heads_q);
-			for (int t = 0; t < T; ++t) {
-				for (int h = 0; h < num_heads_q; ++h) {
-					for (int d = 0; d < head_dim; ++d) {
-						concat(t, h * head_dim + d) = attn_out[h](t, d);
-					}
-				}
-			}
-
-			concat = wo.forward(concat);
-			concat = resid_dropout.forward(concat);
-
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < dim; ++d) {
-					output(b, t, d) = concat(t, d);
-				}
-			}
-		}
-
-		return output;
-	}
+        return output;
+    }
 };
 ```
 
@@ -2113,22 +2269,17 @@ int main() {
     int seq_len = 4;
     int dim = 32;
     int head_dim = 8;
-    int num_heads_q = 4; // total dim = head_dim * num_heads_q = 32
+    int num_heads_q = 4;
 
     Tensor3D input(batch_size, seq_len, dim);
-    for (int b = 0; b < batch_size; ++b) {
-        for (int t = 0; t < seq_len; ++t) {
-            for (int d = 0; d < dim; ++d) {
-                input(b, t, d) = static_cast<float>((b * 100 + t * 10 + d) % 13); // just a pattern
-            }
-        }
-    }
+    for (auto& val : input.data)
+        val = static_cast<float>(rand()) / RAND_MAX;
 
     MultiQueryAttention mqa(dim, head_dim, num_heads_q);
     Tensor3D output = mqa.forward(input);
 
-    std::cout << "Output[0][0][0] = " << output(0, 0, 0) << std::endl;
-    std::cout << "Output[1][2][5] = " << output(1, 2, 5) << std::endl;
+    std::cout << "Output shape: (" << output.batch << ", "
+              << output.seq_len << ", " << output.dim << ")\n";
 
     return 0;
 }
@@ -2144,103 +2295,87 @@ int main() {
 
 ```
 struct GroupedQueryAttention {
-	int dim, head_dim, max_seq_len;
-	int num_heads_q, num_heads_kv, num_rep;
+    int dim, head_dim, num_heads_q, num_heads_kv, num_rep;
+    Linear2D wq, wk, wv, wo;
+    Dropout attn_dropout, resid_dropout;
 
-	Linear2D wq, wk, wv, wo;
-	Dropout attn_dropout, resid_dropout;
+    GroupedQueryAttention(int d, int hd, int nhq, int nhkv = -1, float dropout = 0.1f, int msl = 32768)
+        : dim(d), head_dim(hd), num_heads_q(nhq),
+          num_heads_kv(nhkv > 0 ? nhkv : nhq),
+          num_rep(nhq / (nhkv > 0 ? nhkv : nhq)),
+          wq(d, nhq * hd), wk(d, (nhkv > 0 ? nhkv : nhq) * hd), wv(d, (nhkv > 0 ? nhkv : nhq) * hd), wo(nhq * hd, d),
+          attn_dropout(dropout), resid_dropout(dropout) {}
 
-	GroupedQueryAttention(int d, int hd, int nhq, int nhkv = -1, float dropout = 0.1f, int msl = 32768)
-		: dim(d), head(dim), max_seq_len(msl),
-			num_heads_q(nhq), num_heads_kv(nhkv > 0 ? nhkv : nhq), num_rep(nhq / (nhkv > 0 ? nhkv : nhq)),
-			wq(d, nhq * hd), wk(d, num_heads_kv * hd), wv(d, num_heads_kv * hd), wo(nhq * hd, d),
-			attn_dropout(dropout), resid_dropout(dropout) {}
+    Tensor3D forward(const Tensor3D& x) {
+        int B = x.batch;
+        int T = x.seq_len;
+        int D = x.dim;
+        float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
 
-	Tensor3D forward(const Tensor3D& x) {
-		int B = x.batch;
-		int T = x.seq_length;
-		int D = x.dim;
+        Tensor3D output(B, T, dim);
 
-		Tensor3D output(B, T ,D);
+        for (int b = 0; b < B; ++b) {
+            Tensor2D input(T, D);
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < D; ++d)
+                    input(t, d) = x(b, t, d);
 
-		for (int b = 0; b < B; ++b) {
-			Tensor2D input(T, D);
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < D; ++d) {
-					input(t, d) = x(b, t, d);
-				}
-			}
+            Tensor2D q_proj = wq.forward(input);
+            Tensor2D k_proj = wk.forward(input);
+            Tensor2D v_proj = wv.forward(input);
 
-			Tensor2D q_proj = wq.forward(input);
-			Tensor2D k_proj = wk.forward(input);
-			Tensor2D v_proj = wv.forward(input);
+            std::vector<Tensor2D> q_heads(num_heads_q, Tensor2D(T, head_dim));
+            for (int h = 0; h < num_heads_q; ++h)
+                for (int t = 0; t < T; ++t)
+                    for (int d = 0; d < head_dim; ++d)
+                        q_heads[h](t, d) = q_proj(t, h * head_dim + d);
 
-			std::vector<Tensor2D> q_heads(num_heads_q, Tensor2D(T, head_dim));
-			for (int h = 0; h < num_heads_q; ++h) {
-				for (int t = 0; t < T; ++t) {
-					for (int d = 0; d < D; ++d) {
-						q_heads[i](t, d) = q_proj(t, h * head_dim + d);
-					}
-				}
-			}
+            std::vector<Tensor2D> k_heads(num_heads_kv, Tensor2D(T, head_dim));
+            std::vector<Tensor2D> v_heads(num_heads_kv, Tensor2D(T, head_dim));
+            for (int h = 0; h < num_heads_kv; ++h)
+                for (int t = 0; t < T; ++t)
+                    for (int d = 0; d < head_dim; ++d) {
+                        k_heads[h](t, d) = k_proj(t, h * head_dim + d);
+                        v_heads[h](t, d) = v_proj(t, h * head_dim + d);
+                    }
 
-			std::vector<Tensor2D> k_heads(num_heads_kv, Tensor2D(T, head_dim));
-			std::vector<Tensor2D> v_heads(num_heads_kv, Tensor2D(T, head_dim));
-			for (int h = 0; h < num_heads_kv; ++h) {
-				for (int t = 0; t < T; ++t) {
-					for (int d = 0; d < D; ++d) {
-						k_heads[i](t, d) = k_proj(t, h * head_dim + d);
-						v_heads[i](t, d) = v_proj(t, h * head_dim + d);
-					}
-				}
-			}
+            std::vector<Tensor2D> attn_out(num_heads_q, Tensor2D(T, head_dim));
+            for (int h = 0; h < num_heads_q; ++h) {
+                int kh = h / num_rep;
+                Tensor2D& q = q_heads[h];
+                Tensor2D& k = k_heads[kh];
+                Tensor2D& v = v_heads[kh];
 
-			std::vector<Tensor2D> attn_out(num_headsq, Tensor2D(T, head_dim));f
-			for (int h = 0; h < num_heads_q; ++h) {
-				int kh = h / num_rep; // Group index
+                Tensor2D scores(T, T);
+                for (int i = 0; i < T; ++i)
+                    for (int j = 0; j < T; ++j) {
+                        float dot = 0.0f;
+                        for (int d = 0; d < head_dim; ++d)
+                            dot += q(i, d) * k(j, d);
+                        scores(i, j) = dot * scale + (j > i ? -1e9f : 0.0f);
+                    }
 
-				Tensor2D& q = q_heads[h];
-				Tensor2D& k = k_heads[kh];
-				Tensor2D& v = v_heads[kh];
+                softmax_inplace(scores);
+                scores = attn_dropout.forward(scores);
+                attn_out[h] = matmul(scores, v);
+            }
 
-				Tensor2D scores(T, T);
-				for (int i = 0; i < T; ++i) {
-					for (int j = 0; j < T; ++j) {
-						float dot = 0.0f;
-						for (int d = 0; d < head_dim; ++d) {
-							dot += q(i, d) * k(j, d);
-						}
+            Tensor2D concat(T, head_dim * num_heads_q);
+            for (int t = 0; t < T; ++t)
+                for (int h = 0; h < num_heads_q; ++h)
+                    for (int d = 0; d < head_dim; ++d)
+                        concat(t, h * head_dim + d) = attn_out[h](t, d);
 
-						scores(i, j) = dot * scale + (j > i ? -1e9f : 0.0f);
-					}
-				}
+            Tensor2D out2d = wo.forward(concat);
+            out2d = resid_dropout.forward(out2d);
 
-				softmax_inplace(scores);
-				scores = attn_droupout.forward(scores);
-				attn_out[h] = matmul(scores, v);
-			}
+            for (int t = 0; t < T; ++t)
+                for (int d = 0; d < dim; ++d)
+                    output(b, t, d) = out2d(t, d);
+        }
 
-			Tensor2D concat(T, head_dim * num_heads_q);
-			for (int t = 0; t < T; ++t) {
-				for (int h = 0; h < num_heads_q; ++h) {
-					for (int d = 0; d < head_dim; ++d) {
-						concat(t, h * head_dim) = attn_out[h](t, d);
-					}
-				}
-			}
-
-			concat = wo.forward(concat);
-			concat = resid_dropout.forward(concat);
-
-			for (int t = 0; t < T; ++t) {
-				for (int d = 0; d < dim; ++d) {
-					output(b, t, d) = concat(t, d);
-				}
-			}
-		}
-
-		return output;
-	}
+        return output;
+    }
 };
 ```
 
@@ -2251,23 +2386,20 @@ int main() {
     int seq_len = 4;
     int dim = 32;
     int head_dim = 8;
-    int num_heads_q = 4; // total dim = head_dim * num_heads_q = 32
+    int num_heads_q = 4;
     int num_heads_kv = 2;
 
     Tensor3D input(batch_size, seq_len, dim);
-    for (int b = 0; b < batch_size; ++b) {
-        for (int t = 0; t < seq_len; ++t) {
-            for (int d = 0; d < dim; ++d) {
-                input(b, t, d) = static_cast<float>((b * 100 + t * 10 + d) % 13); // just a pattern
-            }
-        }
-    }
+    for(int b=0;b<batch_size;b++)
+        for(int t=0;t<seq_len;t++)
+            for(int d=0;d<dim;d++)
+                input(b,t,d) = static_cast<float>((b*100 + t*10 + d) % 13);
 
     GroupedQueryAttention gqa(dim, head_dim, num_heads_q, num_heads_kv);
     Tensor3D output = gqa.forward(input);
 
-    std::cout << "Output[0][0][0] = " << output(0, 0, 0) << std::endl;
-    std::cout << "Output[1][2][5] = " << output(1, 2, 5) << std::endl;
+    std::cout << "Output[0][0][0] = " << output(0,0,0) << std::endl;
+    std::cout << "Output[1][2][5] = " << output(1,2,5) << std::endl;
 
     return 0;
 }
@@ -2311,86 +2443,81 @@ $d_h^R$: MLA’da ayrıştırılmış (decoupled)  ```query``` ve ```key``` baş
 #include <cmath>
 #include <cassert>
 
-Tensor2D precompute_freqs_cis(int dim, int seq_len, float theta = 100000.0f) {
-	assert(dim % 2 == 0);
+// Precompute interleaved cos/sin per pair: 
+// freqs[t, 2*i] 	= 	cos, 
+// freqs[t, 2*i+1] 	= 	sin
+inline Tensor2D precompute_freqs_cis(int dim, int seq_len, float theta = 10000.0f) {
+    if (dim % 2 != 0) throw std::runtime_error("precompute_freqs_cis: dim must be even");
+    Tensor2D freqs(seq_len, dim);
 
-	Tensor2D freqs(seq_len, dim);
-
-	for (int i = 0; i < dim / 2; ++i) {
-		float exponent = static_cast<float>(i * 2) / dim;
-		float inv_theta = 1.0f / std::pow(theta, exponent);
-
-		for (int t = 0; t < seq_len; ++t) {
-			float angle = t * inv_theta;
-
-			freqs(t, 2 * i) = std::cos(angle);
-			freqs(t, 2 * i + 1) = std::sin(angle);
-		}
-	}
-
-	return freqs;
+    for (int i = 0; i < dim / 2; ++i) {
+        float exponent = (2.0f * i) / static_cast<float>(dim);
+        float inv_theta = std::pow(theta, -exponent);
+        for (int t = 0; t < seq_len; ++t) {
+            float angle = static_cast<float>(t) * inv_theta;
+            freqs(t, 2 * i)     = std::cos(angle);
+            freqs(t, 2 * i + 1) = std::sin(angle);
+        }
+    }
+    return freqs;
 }
 
-void apply_rotary_emb_inplace(
-	const Tensor3D& xq,             // [B, S_new, D]
-	const Tensor3D& xk,             // [B, S_new, D]
-	const Tensor2D& freqs_cis,      // [max_seq_len, 2*(D/2)] (cos, sin interleaved per pair)
-	Tensor3D& out_q,                // [B, S_new, D]
-	Tensor3D& out_k                 // [B, S_new, D]
+inline void apply_rotary_emb_inplace(
+    const Tensor3D& xq,             // [B, S, D]
+    const Tensor3D& xk,             // [B, S, D]
+    const Tensor2D& freqs_cis,      // [max_seq_len, D] (cos, sin interleaved)
+    Tensor3D& out_q,                // [B, S, D]
+    Tensor3D& out_k,                // [B, S, D]
+    int start_pos                   // absolute start index in the sequence cache/window
 ) {
-	assert(xq.batch == xk.batch);
-	assert(xq.seq_length == xk.seq_length);
-	assert(xq.dim == xk.dim);
-	assert(xq.dim % 2 == 0);
+    if (xq.batch != xk.batch || xq.seq_len != xk.seq_len || xq.dim != xk.dim)
+        throw std::runtime_error("apply_rotary_emb_inplace: xq/xk shapes mismatch");
+    if (xq.dim % 2 != 0)
+        throw std::runtime_error("apply_rotary_emb_inplace: D must be even (re,im pairs)");
 
-	const int B = xq.batch;
-	const int S = xq.seq_length;
-	const int D = xq.dim;
+    const int B = xq.batch;
+    const int S = xq.seq_len;
+    const int D = xq.dim;
 
-	const max_post = freqs_cis.rows;
-	const int freqs_cols = freqs_cis.cols;
+    const int max_pos = freqs_cis.rows;
+    const int freqs_cols = freqs_cis.cols;
 
-	if (start_pos < 0 || start_pos + S > max_pos) {
-		throw std::runtime_error("apply_rotary_emb_window: freqs_cis position window out of range");
-	}
+    if (start_pos < 0 || start_pos + S > max_pos)
+        throw std::runtime_error("apply_rotary_emb_inplace: position window out of range");
 
-	if (freqs_cols != D) {
-		throw std::runtime_error("apply_rotary_emb_window: freqs_cis.cols must match D (cos, sin pairs)");
-	}
+    if (freqs_cols != D)
+        throw std::runtime_error("apply_rotary_emb_inplace: freqs_cis.cols must equal D");
 
-	if (out_q.batch != B || out_q.seq_len != S || out_q.dim != D ||
-		out_k.batch != B || out_k.seq_len != S || out_k.dim != D) {
-		throw std::runtime_error("apply_rotary_emb_window: out of shapes must match xq/xk");
-	}
+    if (out_q.batch != B || out_q.seq_len != S || out_q.dim != D ||
+        out_k.batch != B || out_k.seq_len != S || out_k.dim != D)
+        throw std::runtime_error("apply_rotary_emb_inplace: out shapes must match xq/xk");
 
-	for (int b = 0; b < B; ++b) {
-		for (int t_local = 0; t_local < S; ++t_local) {
-			const int t_abs = start_pos + t_local;
-
-			for (int d = 0; d < D; d += 2) {
-				float q_re = xq(b, t_local, d);
-				float q_im = xq(b, t_local, d + 1);
-
-				float k_re = xq(b, t_local, d);
-				float k_im = xq(b, t_local, d + 1);
-
-				float c = freqs_cis(t_abs, d);
-				float s = freqs_cis(t_abs, d + 1);
-
-				float rq_re = q_re * c - q_im * s;
-				float rq_im = q_re * s + q_im * c;
-
-				float rk_re = k_re * c - k_im * s;
-				float rk_im = k_re * s + k_im * c;
-
-				out_q(b, t_local, d) = rq_re;
-				out_q(b, t_local, d + 1) = rq_im;
-
-				out_k(b, t_local, d) = rk_re;
-				out_k(b, t_local, d + 1) = rk_im;
-			}
-		}
-	}
+    for (int b = 0; b < B; ++b) {
+        for (int t_local = 0; t_local < S; ++t_local) {
+            const int t_abs = start_pos + t_local;
+            for (int d = 0; d < D; d += 2) {
+                // Q
+                float q_re = xq(b, t_local, d);
+                float q_im = xq(b, t_local, d + 1);
+                // K
+                float k_re = xk(b, t_local, d);
+                float k_im = xk(b, t_local, d + 1);
+                // cos/sin
+                float c = freqs_cis(t_abs, d);
+                float s = freqs_cis(t_abs, d + 1);
+                // rotate
+                float rq_re = q_re * c - q_im * s;
+                float rq_im = q_re * s + q_im * c;
+                float rk_re = k_re * c - k_im * s;
+                float rk_im = k_re * s + k_im * c;
+                // write
+                out_q(b, t_local, d)     = rq_re;
+                out_q(b, t_local, d + 1) = rq_im;
+                out_k(b, t_local, d)     = rk_re;
+                out_k(b, t_local, d + 1) = rk_im;
+            }
+        }
+    }
 }
 ```
 
@@ -2449,256 +2576,603 @@ $v_t^C = W^{UV}c_t^{KV}$
 
 
 Eğitim sırasında, ```query```ler üzerindede sıkıştırma yapılabiliyor ```activation``` belleğini azaltmak için
+
+```
+#pragma once
+#include <cmath>
+#include <stdexcept>
+#include <algorithm>
+
+
+Tensor3D softmax_lastdim(const Tensor3D& x) {
+    Tensor3D y(x.batch, x.seq_len, x.dim);
+    for (int b = 0; b < x.batch; ++b) {
+        for (int i = 0; i < x.seq_len; ++i) {
+            // find max
+            float m = -1e30f;
+            for (int j = 0; j < x.dim; ++j) m = std::max(m, x(b, i, j));
+            // exp + sum
+            float s = 0.0f;
+            for (int j = 0; j < x.dim; ++j) {
+                float e = std::exp(x(b, i, j) - m);
+                y(b, i, j) = e;
+                s += e;
+            }
+            // normalize
+            float inv = 1.0f / s;
+            for (int j = 0; j < x.dim; ++j) y(b, i, j) *= inv;
+        }
+    }
+    return y;
+}
+
+```
+
 ```
 
 struct MultiHeadLatentAttention {
-	int dim, head_dim, max_seq_len;
-	int num_heads, d_rope;
+    // Config
+    int dim, head_dim, max_seq_len;
+    int num_heads, d_rope;
+    int dc_q, dc_kv; // latent dims
 
-	Linear2D w_dq, w_dkv;
-	Linear2D w_uq, w_uk, wuv;
-	Linear2D w_qr, w_kr;
-	Linear2D w_out;
+    // Projections
+    Linear2D w_dq, w_dkv;      // down-proj
+    Linear2D w_uq, w_uk, w_uv; // up-proj (to heads)
+    Linear2D w_qr, w_kr;       // rope features
+    Linear2D w_out;            // output proj
 
-	float scale;
+    float scale;
 
-	Dropout attn_dropout, resid_dropout;
+    Dropout attn_dropout, resid_dropout;
 
-	Tensor2D freq_cis;
+    Tensor2D freq_cis;         // [max_seq_len, 2*(D_pair)] where D_pair == head_dim OR d_rope per head-cat scheme
 
-	Tensor3D cache_kv, cache_kr;
+    // KV cache for incremental decoding
+    Tensor3D cache_kv; // [Bmax, max_seq_len, dc_kv]
+    Tensor3D cache_kr; // [Bmax, max_seq_len, d_rope]
 
-	MultiHeadLatentAttention(int d,int hd,int nh=8,int dc_q_=64,int dc_kv_=64,int dr=32,float dropout_rate=0.0,int msl=512,int max_batch_size=32)
-        : dim(d), head_dim(hd), num_heads(nh), d_rope(dr), max_seq_len(msl), dc_q(dc_q_), dc_kv(dc_kv_),
-          w_dq(d,dc_q), w_dkv(d,dc_kv), w_uq(dc_q,nh*hd), w_uk(dc_kv,nh*hd), w_uv(dc_kv,nh*hd),
-          w_qr(dc_q,nh*dr), w_kr(d,dr), w_out(nh*hd,d),
-          scale(1.0f/std::sqrt(hd+dr)),
+    MultiHeadLatentAttention(
+        int d,
+        int hd,
+        int nh = 8,
+        int dc_q_ = 64,
+        int dc_kv_ = 64,
+        int dr = 32,
+        float dropout_rate = 0.0f,
+        int msl = 512,
+        int max_batch_size = 32
+    )
+        : dim(d), head_dim(hd), max_seq_len(msl),
+          num_heads(nh), d_rope(dr), dc_q(dc_q_), dc_kv(dc_kv_),
+          w_dq(d, dc_q), w_dkv(d, dc_kv),
+          w_uq(dc_q, nh * hd), w_uk(dc_kv, nh * hd), w_uv(dc_kv, nh * hd),
+          w_qr(dc_q, nh * dr), w_kr(d, dr),
+          w_out(nh * hd, d),
+          scale(1.0f / std::sqrt(static_cast<float>(hd + dr))),
           attn_dropout(dropout_rate), resid_dropout(dropout_rate),
-          cache_kv(max_batch_size,msl,dc_kv), cache_kr(max_batch_size,msl,dr)
-          {}
+          freq_cis(precompute_freqs_cis(/*dim for rotation*/ hd, msl)),
+          cache_kv(max_batch_size, msl, dc_kv),
+          cache_kr(max_batch_size, msl, dr) {}
 
-	Tensor3D forward(const Tensor3D& x, const Tensor3D* key_value_states = nullptr, const Tensor3D* mask = nullptr, bool use_cache = false, int start_pos = 0) {
-		int B = x.batch;
-		int L = x.seq_len;
+    Tensor3D forward(const Tensor3D& x,
+                     const Tensor3D* key_value_states = nullptr,
+                     const Tensor3D* mask = nullptr,
+                     bool use_cache = false,
+                     int start_pos = 0) {
+        const int B = x.batch;
+        const int L = x.seq_len;
 
-		Tensor3D c_q(B, L, dc_q);
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < L; ++l) {
-				Tensor2D inp(1, dim);
-				for (int i = 0; i < dim; ++i) {
-					input(0, i) = x(b, l, i);
-				}
+        // 1) Down-proj queries -> c_q [B, L, dc_q]
+        Tensor3D c_q(B, L, dc_q);
+        for (int b = 0; b < B; ++b) {
+            for (int l = 0; l < L; ++l) {
+                Tensor2D inp(1, dim);
+                for (int i = 0; i < dim; ++i) inp(0, i) = x(b, l, i);
+                Tensor2D out = w_dq.forward(inp);
+                for (int i = 0; i < dc_q; ++i) c_q(b, l, i) = out(0, i);
+            }
+        }
 
-				Tensor2D out = w_dq.forward(inp);
-				for (int i = 0; i < dim; ++i) {
-					c_q(b, l, i)= out(0, i);
-				}
-			}
-		}
+        // 2) Up-proj queries to heads and rope features
+        Tensor3D x_q(B, L, num_heads * head_dim);
+        Tensor3D x_qr(B, L, num_heads * d_rope);
+        for (int b = 0; b < B; ++b) {
+            for (int l = 0; l < L; ++l) {
+                Tensor2D inp(1, dc_q);
+                for (int i = 0; i < dc_q; ++i) inp(0, i) = c_q(b, l, i);
+                Tensor2D uq = w_uq.forward(inp);
+                Tensor2D qr = w_qr.forward(inp);
+                for (int i = 0; i < num_heads * head_dim; ++i) x_q(b, l, i) = uq(0, i);
+                for (int i = 0; i < num_heads * d_rope; ++i) x_qr(b, l, i) = qr(0, i);
+            }
+        }
 
-		Tensor3D x_q(B, L, num_heads * head_dim);
-		Tensor3D x_qr(B, L, num_heads * d_rope);
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < L; ++l) {
-				Tensor2D inp(1, dc_q);
-				for (int i = 0; i < dc_q; ++i) {
-					inp(0, i) = c_q(b, l, i);
-				}
+        // 3) Keys/Values source
+        bool is_cross_attention = (key_value_states != nullptr);
+        const Tensor3D& kv_inputs = is_cross_attention ? *key_value_states : x;
+        const int KV_len = kv_inputs.seq_len;
 
-				Tensor2D uq = w_uq.forward(inp);
-				for (int i = 0; i < num_heads * head_dim; ++i) {
-					x_q(b, l , i) = uq(0, i);
-				}
+        // 4) Down-proj K/V -> c_kv [B, KV_len, dc_kv]
+        Tensor3D c_kv(B, KV_len, dc_kv);
+        for (int b = 0; b < B; ++b) {
+            for (int l = 0; l < KV_len; ++l) {
+                Tensor2D inp(1, dim);
+                for (int i = 0; i < dim; ++i) inp(0, i) = kv_inputs(b, l, i);
+                Tensor2D kv = w_dkv.forward(inp);
+                for (int i = 0; i < dc_kv; ++i) c_kv(b, l, i) = kv(0, i);
+            }
+        }
 
-				Tensor2D qr = w_qr.forward(inp);
-				for (int i = 0; i < num_heads * head_dim; ++i) {
-					x_qr(b, l , i) = qr(0, i);
-				}
-			}
-		}
+        // 5) Cache (optional)
+        if (use_cache) {
+            if (start_pos + KV_len > cache_kv.seq_len)
+                throw std::runtime_error("KV cache write out of bounds");
+            // write KV
+            for (int b = 0; b < B; ++b)
+                for (int l = 0; l < KV_len; ++l)
+                    for (int d = 0; d < dc_kv; ++d)
+                        cache_kv(b, start_pos + l, d) = c_kv(b, l, d);
+            // expand view over written range
+            Tensor3D tmp(B, start_pos + KV_len, dc_kv);
+            for (int b = 0; b < B; ++b)
+                for (int l = 0; l < start_pos + KV_len; ++l)
+                    for (int d = 0; d < dc_kv; ++d)
+                        tmp(b, l, d) = cache_kv(b, l, d);
+            c_kv = tmp; // now [B, used_len, dc_kv]
 
-		bool is_cross_attention = key_value_states != nullptr;
-		const Tensor3D& kv_inputs = is_cross_attention  ? *key_value_states : x;
-		int KV_len = kv_inputs.seq_len;
+            // write KR features for rotation base
+            for (int b = 0; b < B; ++b) {
+                for (int l = 0; l < KV_len; ++l) {
+                    Tensor2D inp(1, dim);
+                    for (int i = 0; i < dim; ++i) inp(0, i) = kv_inputs(b, l, i);
+                    Tensor2D kr = w_kr.forward(inp);
+                    for (int i = 0; i < d_rope; ++i) cache_kr(b, start_pos + l, i) = kr(0, i);
+                }
+            }
+        }
 
-		Tensor3D c_kv(B, KV_len, dc_kv);
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < L; ++l) {
-				Tensor2D inp(1, dim);
-				for (int i = 0; i < dim; ++i) {
-					inp(0, i) = kv_inputs(b, l, i);
-				}
+        // 6) Up-proj K and V from latent
+        const int USED_KV = c_kv.seq_len;
+        Tensor3D x_k(B, USED_KV, num_heads * head_dim);
+        Tensor3D x_v(B, USED_KV, num_heads * head_dim);
+        for (int b = 0; b < B; ++b) {
+            for (int l = 0; l < USED_KV; ++l) {
+                Tensor2D inp(1, dc_kv);
+                for (int i = 0; i < dc_kv; ++i) inp(0, i) = c_kv(b, l, i);
+                Tensor2D uk = w_uk.forward(inp);
+                Tensor2D uv = w_uv.forward(inp);
+                for (int i = 0; i < num_heads * head_dim; ++i) {
+                    x_k(b, l, i) = uk(0, i);
+                    x_v(b, l, i) = uv(0, i);
+                }
+            }
+        }
 
-				Tensor2D kv = w_dkv.forward(inp);
-				for (int i = 0; i < dc_kv; ++i) {
-					c_kv(b, l, i) = kv(0 ,i);
-				}
-			}
-		}
+        // 7) KR features (from cache when using cache, else compute fresh)
+        Tensor3D x_kr(B, USED_KV, d_rope);
+        if (use_cache) {
+            for (int b = 0; b < B; ++b)
+                for (int l = 0; l < USED_KV; ++l)
+                    for (int i = 0; i < d_rope; ++i)
+                        x_kr(b, l, i) = cache_kr(b, l, i);
+        } else {
+            for (int b = 0; b < B; ++b) {
+                for (int l = 0; l < USED_KV; ++l) {
+                    Tensor2D inp(1, dim);
+                    for (int i = 0; i < dim; ++i) inp(0, i) = kv_inputs(b, l, i);
+                    Tensor2D kr = w_kr.forward(inp);
+                    for (int i = 0; i < d_rope; ++i) x_kr(b, l, i) = kr(0, i);
+                }
+            }
+        }
 
-		if (use_cache) {
-			if (start_pos + KV_len > cache_kv.seq_len) {
-			    throw std::runtime_error("KV cache write out of bounds");
-			}
+        // 8) Apply rotary to (qr, kr). Note: we rotate only the rope channels, then concatenate with content channels.
+        Tensor3D x_qr_rot(B, L, num_heads * d_rope);
+        Tensor3D x_kr_rot(B, USED_KV, d_rope);
+        // For rotation, treat rope dims as even to form (re,im) pairs. Ensure d_rope is even.
+        if (d_rope % 2 != 0) throw std::runtime_error("d_rope must be even for rotary");
+        // We rotate per-head rope chunks; here we rotate full rope blocks as a flat vector per token.
+        apply_rotary_emb_inplace(x_qr, x_kr, freq_cis, x_qr_rot, x_kr_rot, start_pos);
 
-			for (int b = 0; b < B; ++b) {
-				for (int l = 0; l < KV_len; ++l) {
-					for (int d = 0; d < dc_kv; ++d) {
-						cache_kv(b, start_pos + l, d) = c_kv(b, l, d);
-					}
-				}
-			}
+        // 9) Concatenate [head_dim] content with [d_rope] rope per head -> cat dims = head_dim + d_rope
+        const int cat_dim = head_dim + d_rope;
+        Tensor3D x_q_cat(B, L, num_heads * cat_dim);
+        Tensor3D x_k_cat(B, USED_KV, num_heads * cat_dim);
+        for (int b = 0; b < B; ++b) {
+            for (int l = 0; l < L; ++l) {
+                for (int h = 0; h < num_heads; ++h) {
+                    // copy content Q
+                    for (int d = 0; d < head_dim; ++d)
+                        x_q_cat(b, l, h * cat_dim + d) = x_q(b, l, h * head_dim + d);
+                    // copy rope Q (rotated)
+                    for (int d = 0; d < d_rope; ++d)
+                        x_q_cat(b, l, h * cat_dim + head_dim + d) = x_qr_rot(b, l, h * d_rope + d);
+                }
+            }
+            for (int l = 0; l < USED_KV; ++l) {
+                for (int h = 0; h < num_heads; ++h) {
+                    // content K
+                    for (int d = 0; d < head_dim; ++d)
+                        x_k_cat(b, l, h * cat_dim + d) = x_k(b, l, h * head_dim + d);
+                    // rope K (rotated)
+                    for (int d = 0; d < d_rope; ++d)
+                        x_k_cat(b, l, h * cat_dim + head_dim + d) = x_kr_rot(b, l, d);
+                }
+            }
+        }
 
-			c_kv = Tensor3D(B, start_pos + KV_len, dc_kv);
-			for (int b = 0; b < B; ++b) {
-				for (int l = 0; l < start_pos + KV_len; ++l) {
-					for (int d = 0; d < dc_kv; ++d) {
-						c_kv(b, l, d) = cache_kv(b, l, d);
-					}
-				}
-			}
+        // 10) Scale queries
+        for (int b = 0; b < B; ++b)
+            for (int l = 0; l < L; ++l)
+                for (int i = 0; i < num_heads * cat_dim; ++i)
+                    x_q_cat(b, l, i) *= scale;
 
-			for (int b = 0; b < B; ++b) {
-				for (int l = 0; l < KV_len; ++l) {
-					Tensor2D inp(1, dim);
-					for (int i = 0; i < dim; ++i) {
-						inp(0, i) = kv_inputs(b, l, i);
-					}
+        // 11) Attention (compute per-head to avoid tricky indexing bugs)
+        Tensor3D attn_out(B, L, num_heads * head_dim);
+        for (int b = 0; b < B; ++b) {
+            for (int h = 0; h < num_heads; ++h) {
+                // scores: [L, USED_KV]
+                Tensor3D scores(1, L, USED_KV);
+                for (int i = 0; i < L; ++i) {
+                    for (int j = 0; j < USED_KV; ++j) {
+                        float sum = 0.0f;
+                        for (int d = 0; d < cat_dim; ++d) {
+                            float qd = x_q_cat(b, i, h * cat_dim + d);
+                            float kd = x_k_cat(b, j, h * cat_dim + d);
+                            sum += qd * kd;
+                        }
+                        scores(0, i, j) = sum;
+                    }
+                }
+                // mask (causal default)
+                Tensor3D attn_mask = mask ? *mask : causal_mask(L, USED_KV);
+                for (int i = 0; i < L; ++i)
+                    for (int j = 0; j < USED_KV; ++j)
+                        scores(0, i, j) += attn_mask(0, i, j);
+                // softmax over KV dim
+                Tensor3D probs = softmax_lastdim(scores);
+                probs = attn_dropout.forward(probs);
+                // out = probs @ V_h  -> [L, head_dim]
+                for (int i = 0; i < L; ++i) {
+                    for (int d = 0; d < head_dim; ++d) {
+                        float s = 0.0f;
+                        for (int j = 0; j < USED_KV; ++j)
+                            s += probs(0, i, j) * x_v(b, j, h * head_dim + d);
+                        attn_out(b, i, h * head_dim + d) = s;
+                    }
+                }
+            }
+        }
 
-					Tensor2D kr = w_kr.forward(inp);
-					for (int i = 0; i < d_rope; ++i) {
-						cache_kr(b, start_pos + l, i) = kr(0, i);
-					}
-				}
-			}
-		}
+        // 12) Output projection + residual dropout
+        Tensor3D final_out(B, L, dim);
+        for (int b = 0; b < B; ++b) {
+            for (int l = 0; l < L; ++l) {
+                Tensor2D inp(1, num_heads * head_dim);
+                for (int i = 0; i < num_heads * head_dim; ++i)
+                    inp(0, i) = attn_out(b, l, i);
+                Tensor2D o = w_out.forward(inp);
+                for (int i = 0; i < dim; ++i) final_out(b, l, i) = o(0, i);
+            }
+        }
+        final_out = resid_dropout.forward(final_out);
+        return final_out;
+    }
+};
 
-		Tensor3D x_k(B, c_kv.seq_len, num_heads * head_dim);
-		Tensor3D x_v(B, c_kv.seq_len, num_heads * head_dim);
+```
 
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < c_kv.seq_len; ++l) {
-				Tensor2D inp(1, dc_kv);
-				for (int i = 0; i < dc_kv; ++i) {
-					inp(0, i) = c_kv(b, l, i);
-				}
+```
+int main(){
+  int batch_size=2, seq_len=4, dim=32, head_dim=8, num_heads=4;
+  Tensor3D input(batch_size, seq_len, dim); /* fill */
+  MultiHeadLatentAttention mhla(dim, head_dim, num_heads);
+  Tensor3D output = mhla.forward(input);
+  std::cout << output(0,0,0) << "\n";
+}
+```
 
-				Tensor2D uk = w_uk.forward(inp);
-				Tensor2D uv = w_uv.forward(inp);
+### Sliding Window Attention
+[Longformer link](https://arxiv.org/abs/2004.05150) makalesinde tanılıtıp [Mistral 7B link](https://arxiv.org/abs/2310.06825v1) üzerinde kullanıldı. ```Sliding-window attention```  mekanizması ```standard self-attention``` üzerindeki $O(n^2)$ üzeri kompleksiteliği hafifletmeye çalışıyor verilen ```query``` içerisindeki ```local window sizze ``` $w$ ya göre. Bu ```window``` verilen ````query``` ortasında hizalanmış şekilde sadece ```window``` sınırları içerisindeki skorları hesaplar. ```Query``` içerisindeki $i$ konumunda olan token sadece ````key``` içerisindeki $[i - w, i + w]$ konumlarla ilişkilendirilebilir. ```Sliding-window attention``` kompleksitesi $O(nxw)$, verilen ```sequence length```` ve ```window size```` göre linear olarak ölçekleniyor. Bu patterni verilmli yapmak için $w$ boyutu $n$ e kıyasla küçük olmalıdır. Çoklu ```stacked layer```lar ile birlikte ```receptive field```lar arttırılabilir. ```CNN``` ile benzetme  ```stacking layer```ları verilen ```input``` üzerinden büyük bir parçadan ```high level feature``` lar üreten ```small kernel```lar olarak benzetilebilir. Bu durumda, ```transformer layer```ların ```receptive field``` boyutu $l x w$. ($w$nin tüm ```layer```lar boyunca değişmediğini varsayıyoruz)
 
-				for (int i = 0; i < num_heads * head_dim; ++i) {
-					x_k(b, l, i) = uk(0, i);
-					x_v(b, l ,i) = uv(0, i);
-				}
-			}
-		}
+```
+#include <iostream>
+#include <vector>
+#include <cmath>
 
-		Tensor3D x_kr(B, c_kv.seq_len, d_rope);
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < c_kv_seq_len; ++l) {
-				for (int i = 0; i < d_rope; ++i) {
-					x_kr(b, l, i) = cache_kr(b, l, i);
-				}
-			}
-		}
+// Tensor3D: [batch, seq_len, dim]
+struct Tensor3D {
+    int batch, seq_len, dim;
+    std::vector<float> data;
 
-		apply_rotary_emb_inplace(xq_r, x_kr, freq_cis, xq_r, x_kr);
+    Tensor3D(int b, int s, int d) : batch(b), seq_len(s), dim(d) {
+        data.resize(batch * seq_len * dim, 0.0f);
+    }
 
-		Tensor3D x_q_cat(B, L, num_heads * (head_dim + d_rope));
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < L; ++l) {
-				for (int h = 0; h < num_heads; ++h) {
-					for (int d = 0; d < head_dim; ++d) {
-						x_q_cat(b, l, h * (head_dim + d_rope) + d) = x_q(b, l, h * head_dim + d);
-					}
+    inline int index(int b, int s, int d) const {
+        return b * (seq_len * dim) + s * dim + d;
+    }
 
-					for (int d = 0; d < d_rope; ++d) {
-						x_q_cat(b, l, h * (head_dim + d_rope) + head_dim + d) = x_qr(b, l, h * head_dim + d);
-					}
-				}
-			}
-		}
+    float& operator()(int b, int s, int d) {
+        return data[index(b, s, d)];
+    }
 
-		Tensor3D x_k_cat(B, c_kv.seq_len, num_heads * (head_dim + d_rope));
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < c_kv.seq_len; ++l) {
-				for (int h = 0; h < num_heads; ++h) {
-					for (int d = 0; d < head_dim; ++d) {
-						x_k_cat(b, l, h * (head_dim + d_rope) + d) = x_k(b, l, h * head_dim + d);
-					}
+    const float& operator()(int b, int s, int d) const {
+        return data[index(b, s, d)];
+    }
 
-					for (int d = 0; d < d_rope; ++d) {
-						x_k_cat(b, l, h * (head_dim + d_rope) + head_dim + d) = x_kr(b, l, d);
-					}
-				}
-			}
-		}
+    // Pointer access
+    float* ptr(int b, int s, int d = 0) {
+        return data.data() + index(b, s, d);
+    }
+};
 
-		for (int i = 0; i < B * L * num_heads * (head_dim + d_rope); ++i) {
-			x_q_cat.data[i] *= scale;
-		}
+// Tensor4D: [batch, n_chunks, chunk_size, dim] contiguous
+struct Tensor4D {
+    int batch, n_chunks, chunk_size, dim;
+    std::vector<float> data;
 
-		Tensor3D attn(B, L, c_kv.seq_len * num_heads);
-		for (int b = 0; b < B; b++) {
-			for (int h = 0; h < num_heads; ++h) {
-				for (int i = 0; i < L; ++i) {
-					for (int j = 0; j < c_kv.seq_len; ++j) {
-						float sum = 0.0f;
-						for (int d = 0; d < head_dim + d_rope; ++d) {
-							sum += x_q_cat(b, i, h * (head_dim + d_rope) + d) * x_k_cat(b, j, h * (head_dim + d_rope) + d);
-						}
+    Tensor4D(int b, int n, int c, int d) : batch(b), n_chunks(n), chunk_size(c), dim(d) {
+        data.resize(batch * n_chunks * chunk_size * dim, 0.0f);
+    }
 
-						attn(b, i, j * h) = sum;
-					}
-				}
-			}
-		}
+    inline int index(int b, int n, int c, int d_) const {
+        return b * (n_chunks * chunk_size * dim) + n * (chunk_size * dim) + c * dim + d_;
+    }
 
-		Tensor3D attn_mask = (mask != nullptr) ? *mask : causal_mask(1, c_kv.seq_len);
-		for (int b = 0; b < B; ++b) {
-			for (int i = 0; i < L; ++i) {
-				for (int j = 0; j < c_kv.seq_len; ++j) {
-					attn(b, i, j) += attn_mask(0, i, j);
-				}
-			}
-		}
+    float& operator()(int b, int n, int c, int d_) {
+        return data[index(b, n, c, d_)];
+    }
 
-		Tensor3D attn_soft = softmax(attn);
-		attn_soft = attn_dropout.forward(attn_soft);
+    float* ptr(int b, int n, int c, int d_ = 0) {
+        return data.data() + index(b, n, c, d_);
+    }
+};
 
-		Tensor3D attn_out(B, L, num_heads * head_dim)
-		for (int b = 0; b < B; ++b) {
-			for (int h = 0; h < num_heads; ++h) {
-				for (int i = 0; i < L; ++i) {
-					for (int d = 0; d < head_dim; ++d) {
-						float sum = 0.0f;
-						for (int j = 0; j < c_kv.seq_len; ++j) {
-							sum += attn_soft(b, i, j * h) * x_v(b, j, h * head_dim + d);
-						}
+Tensor4D chunk(const Tensor3D& hidden_states, int window_overlap) {
+    int bsz = hidden_states.batch;
+    int seq_len = hidden_states.seq_len;
+    int dim = hidden_states.dim;
 
-						attn_out(b, i, h * head_dim + d) = sum;
-					}
-				}
-			}
-		}
+    int n_chunks = std::floor(seq_len / window_overlap) - 1;
+    int chunk_size = 2 * window_overlap;
 
-		Tensor3D final_out(B, L, dim);
-		for (int b = 0; b < B; ++b) {
-			for (int l = 0; l < L; ++l) {
-				Tensor2D inp(1, num_heads * head_dim);
-				for (int i = 0; i < num_heads * head_dim; ++i) {
-					inp(0, i) = attn_out(b, l, i);
-				}
+    Tensor4D overlapping_chunks(bsz, n_chunks, chunk_size, dim);
 
-				Tensor2D o = w_out.forward(inp);
-				for (int i = 0; i < dim; ++i) {
-					final_out(b, l, i) = o(0, i);
-				}
-			}
-		}
+    for (int b = 0; b < bsz; ++b) {
+        float* src_base = hidden_states.ptr(b, 0);
+        for (int i = 0; i < n_chunks; ++i) {
+            float* dst_base = overlapping_chunks.ptr(b, i, 0);
 
-		final_out = resid_dropout.forward(final_out);
-		return final_out;
+            // Copy chunk_size * dim floats directly
+            float* src = src_base + i * window_overlap * dim;
+            float* dst = dst_base;
+
+            std::copy(src, src + chunk_size * dim, dst);
+        }
+    }
+
+    return overlapping_chunks;
+}
+
+Tensor3D sliding_window(const Tensor3D& x, int window_size, int step = -1) {
+    if (step == -1) step = window_size;
+    if (step < 1) throw std::invalid_argument("`step` must be positive");
+    if (window_size < 1) throw std::invalid_argument("`window_size` must be positive");
+    if (window_size > x.seq_len) throw std::invalid_argument("`window_size` too large");
+
+    int n_windows = 1 + (x.seq_len - window_size) / step;
+    Tensor3D out(x.batch, n_windows, window_size * x.dim);
+
+    for (int b = 0; b < x.batch; ++b) {
+        for (int w = 0; w < n_windows; ++w) {
+            int start = w * step;
+            float* dst = out.ptr(b, w);
+            float* src = x.ptr(b, start);
+
+            std::copy(src, src + window_size * x.dim, dst);
+        }
+    }
+
+    return out;
+}
+```
+
+#### Örnek Kullanım
+```
+// Test
+int main() {
+    int batch = 1, seq_len = 10, dim = 2, window_overlap = 3;
+    Tensor3D hidden_states(batch, seq_len, dim);
+
+    for (int s = 0; s < seq_len; ++s) {
+        hidden_states(0, s, 0) = float(s);
+        hidden_states(0, s, 1) = float(s * 10);
+    }
+
+    Tensor4D chunks = chunk(hidden_states, window_overlap);
+
+    for (int i = 0; i < chunks.n_chunks; ++i) {
+        std::cout << "Chunk " << i << ":\n";
+        for (int j = 0; j < chunks.chunk_size; ++j) {
+            for (int d = 0; d < chunks.dim; ++d) {
+                std::cout << chunks(0, i, j, d) << " ";
+            }
+            std::cout << "\n";
+        }
+        std::cout << "----\n";
+    }
+
+	int window_size = 3, step = 2;
+    Tensor3D windows = sliding_window(x, window_size, step);
+
+    for (int w = 0; w < windows.seq_len; ++w) {
+        std::cout << "Window " << w << ": ";
+        for (int d = 0; d < windows.dim; ++d) {
+            std::cout << windows(0, w, d) << " ";
+        }
+        std::cout << "\n";
+    }
+
+    return 0;
+}
+```
+
+#### Longformer Self Attention
+
+```
+#include <memory>
+#include <vector>
+#include <numeric>
+#include <stdexcept>
+
+struct Tensor {
+    std::shared_ptr<std::vector<float>> data;
+    std::vector<int> shape;
+    std::vector<int> strides;
+
+    Tensor() = default;
+
+    Tensor(const std::vector<int>& s) : shape(s) {
+        compute_strides();
+        data = std::make_shared<std::vector<float>>(numel(), 0.0f);
+    }
+
+    Tensor(const std::vector<int>& s, const std::vector<float>& backing_data)
+        : shape(s) {
+        compute_strides();
+        if ((int)backing_data.size() != numel())
+            throw std::runtime_error("backing data size mismatch");
+        data = std::make_shared<std::vector<float>>(backing_data);
+    }
+
+	Tensor(const std::vector<int>& s, const std::shared_ptr<std::vector<float>>& shared_backing)
+    	: shape(s), data(shared_backing) {
+    	compute_strides();
+    	if ((int)data->size() != numel())
+        	throw std::runtime_error("backing data size mismatch");
+	}
+
+    float& operator()(const std::vector<int>& ids) {
+        int offset = 0;
+        for (size_t i = 0; i < shape.size(); ++i)
+            offset += strides[i] * ids[i];
+        return (*data)[offset];
+    }
+
+    const float& operator()(const std::vector<int>& ids) const {
+        int offset = 0;
+        for (size_t i = 0; i < shape.size(); ++i)
+            offset += strides[i] * ids[i];
+        return (*data)[offset];
+    }
+
+    int dim() const { return (int)shape.size(); }
+
+    int numel() const {
+        int total = 1;
+        for (int s : shape) total *= s;
+        return total;
+    }
+
+    Tensor view(const std::vector<int>& new_shape) const {
+        int total = 1;
+        for (int x : new_shape) total *= x;
+        if (total != numel()) throw std::runtime_error("view shape mismatch");
+
+        Tensor out_view;
+        out_view.data = data;
+        out_view.shape = new_shape;
+        out_view.compute_strides();
+        return out_view;
+    }
+
+private:
+    void compute_strides() {
+        strides.resize(shape.size());
+        int total = 1;
+        for (int i = (int)shape.size() - 1; i >= 0; --i) {
+            strides[i] = total;
+            total *= shape[i];
+        }
+    }
+};
+
+struct Identity {
+    static float apply(float x) { return x; }
+};
+
+template<float alpha> 
+struct LeakyReLU { 
+	static float apply(float x){ return x>0?x:alpha*x;} 
+};
+
+template<typename ActivationType>
+void apply_activation(Tensor& t) {
+    for (auto& x : *t.data) {
+        x = ActivationType::apply(x);
+    }
+}
+
+template <typename ActivationType = Identity>
+struct LinearFused {
+	int in_features, out_features;
+	Tensor weight; 	// [out_features, in_features]
+	Tensor bias; 	// [out_features]
+
+	LinearFused(int in_f, int out_f) :
+		in_features(in_f), out_features(out_f),
+		weight({in_f, out_f}), bias({out_f}) {
+		
+		std::random_device rd;
+		std::mt19937 gen(rd());
+		std::uniform_real_distribution<float> dis(-0.1f, 0.1f);
+
+		for (auto& w : weight.data)
+			w = dis(gen);
+		
+		for(auto& b : bias.data)
+			b = dis(gen);
+	}
+
+	Tensor forward(const Tensor& x) {
+		int B=x.shape[0], L=x.shape[1];
+        Tensor out({B,L,out_features});
+
+        for (int b=0;b<B;++b)
+            for (int l=0;l<L;++l)
+                for (int o=0;o<out_features;++o) {
+                    float sum=(*bias.data)[o];
+                    for(int i=0;i<in_features;++i)
+                        sum += x({b,l,i}) * weight({i,o});
+                    out({b,l,o}) = ActivationType::apply(sum);
+                }
+
+        return out;
 	}
 }
+
+struct LongformerSelfAttention  {
+	int num_heads, head_dim, window_overlap;
+
+	LongformerSelfAttention(int nh, int hd, wo) : num_heads(nh), head_dim(hd), window_overlap(wo) {}
+
+	Transformer forward(Tensor3D& x) {
+		int B = x.batch;
+		int L = x.seq_length;
+		int H = num_haeds;
+		int D = haed_dim;
+
+		if (L % (2 * window_overlap) != 0)
+			throw std::runtime_Error("sequence length and 2 * window_overlap mismatch");
+
+		
+
+
+		Tensor3D output(B, L, D);
+		return output;
+	}
+
+};
 ```
